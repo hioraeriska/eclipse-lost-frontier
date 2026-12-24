@@ -9,8 +9,14 @@ from static files — raw WebGL, no libraries, no network. Explore the Lost
 Frontier: Solace City's jewel-toned towers, festival market and eclipse monument, the tropical forest
 and Verdant Falls, snow-capped Mount Umbra, Palm Village, Sunset Beach and
 the Eclipse Lighthouse, Mirror Lake, the Sky Bridge, the Old Observatory and
-the container cranes of Ironport. Talk to ten living NPCs, collect twelve
-eclipse shards, drive three vehicles through traffic, and follow the golden
+the container cranes of Ironport, its factory halls, storage tanks and pipe
+runs, a mountain tunnel on the observatory road, traffic lights and
+crosswalks on the avenues, a frontier fuel station and a three-level
+parking deck. Deer graze and flee in the west woods, birds circle the
+lighthouse, and Verdant Falls pours into its plunge pool. Talk to ten
+living NPCs who keep daily schedules and know the frontier, collect twelve
+eclipse shards, drive five vehicles (sedan, SUV, truck, sport coupe and
+motorcycle) through traffic, and follow the golden
 route across eight missions from the city plaza to the observatory. Fight
 umbra hounds in the wilds and iron sentinels at the port with your frontier
 blade and ranged shard-bolt, level up, and face the Eclipse Warden boss at the observatory — or
@@ -24,17 +30,27 @@ whole loop: missions, shards, victories, level and race time.
 node serve.ts          # then open http://localhost:8080
 ```
 
-- **Enter** new game · **C** continue save · **WASD / Arrows** move · **Shift** sprint
+- **Enter** new game · **C** continue save / crouch in game · **WASD / Arrows** move · **Shift** sprint
 - **Mouse drag** camera · **Wheel** zoom · **Space** jump / brake
 - **E** talk to NPCs / enter and exit vehicles · **F** blade attack · **B** shard-bolt · **Q** potion
 - **T** start the 5-gate checkpoint run · **M** world map
 - **J / I** quest journal + inventory · **P** pause/settings · **G** graphics quality
-- **N** mute · **S** save · **R** return to plaza
+- **N** mute · **V** master volume · **X** music volume · **Z** effects volume
+- **S** save · **R** return to plaza
 
-Day turns to dusk and night over lit streets, rain sweeps in and roads
-shine, NPCs wander their own routines, traffic loops the avenues, and a
-synthesized score follows you — all from original source modules plus the
-vendored make.fun hand-in library.
+Day turns to golden hour, dusk and night over lit streets and emissive
+windows. Six weather states roll through — clear, cloudy, light rain,
+heavy rain, fog and wind — wetting the asphalt until it mirrors the
+lights, growing puddles, and swaying foliage and banners. Procedural
+material shading gives asphalt, concrete, wood, stone, metal, glass,
+grass, sand, water, cloth, car paint and roof tile their own roughness,
+specular response and surface detail, with soft blob shadows and a
+cinematic vignette on higher quality presets (Low–Ultra change
+resolution, particles, nameplates and shadows for real). NPCs keep daily
+schedules, step aside for you, and each has something to say; traffic
+lights cycle, deer flee, and a synthesized score, wind/rain ambience and
+engine note follow you on separate volume buses — all from original
+source modules plus the vendored make.fun hand-in library.
 
 ## Layout
 
@@ -42,7 +58,9 @@ vendored make.fun hand-in library.
   WebGL renderer, NPC/traffic simulation, missions, HUD, maps, journal,
   audio; `src/combat.js` enemies and blade rules; `src/activities.js`
   checkpoint race and level ladder; `src/labels.js` world nameplates;
-  `src/props.js` Solace City market, banners, planter trees and signs)
+  `src/props.js` Solace City market, banners, planter trees and signs;
+  `src/districts.js` industrial halls, tunnel, traffic lights, fuel
+  station, parking deck, waterfall, wildlife and material ids)
 - `screenshots/` — four real renders of the game
 - `main.ts` — hands the game in: copies `game/` + `screenshots/` to the
   output directory and writes `dossier.json` via `vendor/makefun-game.ts`

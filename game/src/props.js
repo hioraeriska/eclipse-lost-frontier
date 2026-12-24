@@ -9,6 +9,7 @@ const JEWEL = [
   [0.16, 0.5, 0.95], [0.95, 0.48, 0.14], [0.2, 0.78, 0.38], [0.94, 0.36, 0.62],
 ];
 const WOOD = [0.45, 0.3, 0.18];
+const MAT = { WOOD: 3, CLOTH: 10, FOLIAGE: 13, EMISSIVE: 14, METAL: 5, CONCRETE: 2 };
 const CREAM = [0.98, 0.92, 0.78];
 
 function stall(S, solid, groundH, x, z, yaw, i) {
@@ -17,6 +18,7 @@ function stall(S, solid, groundH, x, z, yaw, i) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
   const at = (dx, dy, dz) => [x + dx * cs + dz * sn, y + dy, z - dx * sn + dz * cs];
   let p = at(0, 1.05, 0);
+  S.mat = MAT.WOOD;
   S.box(p[0], p[1], p[2], 5.6, 2.1, 2.6, WOOD, yaw);                    // counter
   p = at(0, 2.25, 0.2);
   S.box(p[0], p[1], p[2], 5.9, 0.28, 3.0, CREAM, yaw);                  // counter top
@@ -25,6 +27,7 @@ function stall(S, solid, groundH, x, z, yaw, i) {
     S.cyl(p[0], y, p[2], 0.13, 4.4, [0.3, 0.22, 0.16], 6);              // posts
   }
   p = at(0, 4.55, 0);
+  S.mat = MAT.CLOTH;
   S.roof(p[0], p[1], p[2], 6.6, 1.5, 4.2, awn, yaw);                    // awning
   for (let sIdx = -2; sIdx <= 2; sIdx++) {                              // awning stripes
     p = at(sIdx * 1.25, 5.05, 1.15);
@@ -43,10 +46,12 @@ function stall(S, solid, groundH, x, z, yaw, i) {
 
 function planterTree(S, solid, groundH, x, z, i) {
   const y = groundH(x, z);
+  S.mat = MAT.CONCRETE;
   S.cyl(x, y, z, 1.7, 1.0, [0.78, 0.4, 0.24], 10);                      // terracotta planter
   S.cyl(x, y + 0.9, z, 0.3, 2.8, [0.4, 0.27, 0.17], 6);                 // trunk
   const canopy = [[0.1, 0.58, 0.3], [0.16, 0.66, 0.36], [0.9, 0.6, 0.7],
                   [0.12, 0.52, 0.34], [0.92, 0.58, 0.2]][i % 5];
+  S.mat = MAT.FOLIAGE;
   S.cone(x, y + 3.4, z, 2.3, 3.4, canopy, 9);
   S.cone(x + 1.1, y + 4.6, z + 0.5, 1.9, 2.8, canopy, 8);
   S.cone(x - 1.0, y + 5.2, z - 0.4, 1.4, 2.4,
@@ -61,8 +66,10 @@ function planterTree(S, solid, groundH, x, z, i) {
 
 function bannerPole(S, groundH, x, z, i) {
   const y = groundH(x, z);
+  S.mat = MAT.METAL;
   S.cyl(x, y, z, 0.14, 8.2, [0.16, 0.3, 0.36], 6);
   S.cone(x, y + 8.2, z, 0.45, 1.1, [1, 0.76, 0.22], 7);                 // gold finial
+  S.mat = MAT.CLOTH;
   S.box(x + 0.8, y + 6.3, z, 1.35, 3.0, 0.14, JEWEL[i % JEWEL.length]);
   S.box(x + 0.8, y + 6.3, z + 0.09, 0.7, 1.2, 0.06, [1, 0.82, 0.3]);  // eclipse emblem
 }
@@ -129,6 +136,7 @@ export function buildDressing(S, groundH, solid) {
   const signs = [[92, 79, 11], [106, 105, 13], [130, 79, 15], [152, 105, 12],
                  [98, 105, 10], [146, 79, 13], [162, 87, 14]];
   signs.forEach(([x, z, h], k) => {
+    S.mat = MAT.EMISSIVE;
     S.box(x, h / 2 + 2, z, 1.5, h, 0.45, JEWEL[k % JEWEL.length]);
     S.box(x, h / 2 + 2, z + (z < 92 ? 0.28 : -0.28), 0.7, h * 0.7, 0.16, CREAM);
     n++;
@@ -139,6 +147,7 @@ export function buildDressing(S, groundH, solid) {
     const y = groundH(x, z);
     if (y < -0.3) continue;
     S.cyl(x, y, z, 0.12, 3.4, CREAM, 5);
+    S.mat = MAT.CLOTH;
     S.cone(x, y + 3.2, z, 2.6, 1.2, JEWEL[b % JEWEL.length], 9);
     S.box(x + 2.2, y + 0.16, z + 0.6, 3.4, 0.14, 1.7, JEWEL[(b + 3) % JEWEL.length], 0.5);
     n++;
@@ -147,6 +156,7 @@ export function buildDressing(S, groundH, solid) {
   for (const [x, z, yaw] of [[106, 86, 0], [130, 98, Math.PI], [108, 99, Math.PI],
                              [129, 85, 0], [-52, 106, 0.7], [-68, 112, -0.6]]) {
     const y = groundH(x, z);
+    S.mat = MAT.WOOD;
     S.box(x, y + 0.75, z, 3.6, 0.3, 1.1, WOOD, yaw);
     S.box(x, y + 1.45, z - 0.5, 3.6, 0.9, 0.22, WOOD, yaw);
     n++;
