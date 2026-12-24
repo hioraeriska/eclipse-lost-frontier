@@ -1,0 +1,825 @@
+// ECLIPSE: Lost Frontier — original 3D open-world game, raw WebGL, no libraries.
+// Explore a city, tropical forest, mountains, village, beach and industrial
+// port on foot or by car, talk to living NPCs, and follow the eclipse route.
+const glc = document.getElementById('gl'), hud = document.getElementById('hud');
+const gl = glc.getContext('webgl', { antialias: true });
+const ctx = hud.getContext('2d');
+const params = new URLSearchParams(location.search);
+const SHOT = params.get('shot') || '';
+let W = 1280, H = 720, DPR = Math.min(devicePixelRatio || 1, 1.5);
+function resize() {
+  W = innerWidth; H = innerHeight;
+  glc.width = W * DPR; glc.height = H * DPR;
+  hud.width = W; hud.height = H;
+  gl.viewport(0, 0, glc.width, glc.height);
+}
+addEventListener('resize', resize); resize();
+
+// ---------- small math ----------
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const dist2 = (ax, az, bx, bz) => (ax - bx) ** 2 + (az - bz) ** 2;
+let seed = 1234567;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const rr = (a, b) => a + rnd() * (b - a);
+function persp(fov, asp, n, f) {
+  const t = 1 / Math.tan(fov / 2), m = new Float32Array(16);
+  m[0] = t / asp; m[5] = t; m[10] = (f + n) / (n - f); m[11] = -1; m[14] = 2 * f * n / (n - f);
+  return m;
+}
+function look(e, c, up) {
+  let zx = e[0] - c[0], zy = e[1] - c[1], zz = e[2] - c[2];
+  let l = Math.hypot(zx, zy, zz); zx /= l; zy /= l; zz /= l;
+  let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+  l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return new Float32Array([xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
+    -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]),
+    -(zx * e[0] + zy * e[1] + zz * e[2]), 1]);
+}
+function mul(a, b) {
+  const m = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
+    m[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  return m;
+}
+
+// ---------- world shape ----------
+function groundH(x, z) {
+  let h = 0;
+  const mx = clamp((-x - 40) / 160, 0, 1), mz = clamp((-z - 30) / 160, 0, 1);
+  h += (mx * mx * 46 + mz * mz * 38) * (0.75 + 0.25 * Math.sin(x * 0.05) * Math.cos(z * 0.045));
+  h += Math.max(0, Math.sin(x * 0.021 + 2) * Math.cos(z * 0.017)) * 3.2;
+  if (x < -150) h = lerp(h, -3.5, clamp((-150 - x) / 45, 0, 1));       // sea west
+  const city = clamp((x - 55) / 40, 0, 1) * clamp((z - 20) / 40, 0, 1);
+  h = lerp(h, 0.4, city);                                                // city plateau
+  const vil = Math.exp(-dist2(x, z, -60, 105) / 2600);
+  h = lerp(h, 1.2, vil * 0.9);                                           // village flat
+  const port = clamp((z - 130) / 35, 0, 1) * clamp((x - 20) / 40, 0, 1);
+  h = lerp(h, 0.3, port);                                                // industrial port
+  return h;
+}
+const LANDMARKS = [
+  ['Solace City', 118, 92], ['Verdant Falls', -88, -38], ['Mount Umbra', -150, -130],
+  ['Palm Village', -60, 105], ['Eclipse Lighthouse', -168, 58], ['Ironport', 118, 168],
+  ['Mirror Lake', -18, -92], ['Sky Bridge', 8, 30], ['Old Observatory', -108, -168],
+  ['Sunset Beach', -150, 128],
+];
+
+// ---------- geometry builder ----------
+function Builder() { this.p = []; this.n = []; this.c = []; }
+Builder.prototype.tri = function (a, b, c, col) {
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+  for (const v of [a, b, c]) { this.p.push(v[0], v[1], v[2]); this.n.push(nx, ny, nz); this.c.push(col[0], col[1], col[2]); }
+};
+Builder.prototype.quad = function (a, b, c, d, col) { this.tri(a, b, c, col); this.tri(a, c, d, col); };
+Builder.prototype.box = function (x, y, z, sx, sy, sz, col, yaw = 0) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw), hx = sx / 2, hy = sy / 2, hz = sz / 2;
+  const P = (dx, dy, dz) => [x + dx * cs + dz * sn, y + dy, z - dx * sn + dz * cs];
+  const c = [[-hx,-hy,-hz],[hx,-hy,-hz],[hx,hy,-hz],[-hx,hy,-hz],[-hx,-hy,hz],[hx,-hy,hz],[hx,hy,hz],[-hx,hy,hz]].map(v => P(...v));
+  const sh = f => [col[0] * f, col[1] * f, col[2] * f];
+  this.quad(c[4], c[5], c[6], c[7], col); this.quad(c[1], c[0], c[3], c[2], sh(0.72));
+  this.quad(c[0], c[4], c[7], c[3], sh(0.85)); this.quad(c[5], c[1], c[2], c[6], sh(0.92));
+  this.quad(c[7], c[6], c[2], c[3], sh(1.12)); this.quad(c[0], c[1], c[5], c[4], sh(0.5));
+};
+Builder.prototype.cone = function (x, y, z, r, h, col, seg = 7) {
+  for (let i = 0; i < seg; i++) {
+    const a1 = i / seg * 6.283, a2 = (i + 1) / seg * 6.283;
+    this.tri([x + Math.cos(a1) * r, y, z + Math.sin(a1) * r],
+             [x + Math.cos(a2) * r, y, z + Math.sin(a2) * r], [x, y + h, z], col);
+  }
+};
+Builder.prototype.cyl = function (x, y, z, r, h, col, seg = 8) {
+  for (let i = 0; i < seg; i++) {
+    const a1 = i / seg * 6.283, a2 = (i + 1) / seg * 6.283;
+    this.quad([x + Math.cos(a1) * r, y, z + Math.sin(a1) * r], [x + Math.cos(a2) * r, y, z + Math.sin(a2) * r],
+              [x + Math.cos(a2) * r, y + h, z + Math.sin(a2) * r], [x + Math.cos(a1) * r, y + h, z + Math.sin(a1) * r], col);
+  }
+};
+Builder.prototype.roof = function (x, y, z, sx, sy, sz, col, yaw = 0) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const P = (dx, dy, dz) => [x + dx * cs + dz * sn, y + dy, z - dx * sn + dz * cs];
+  const a = P(-sx/2,0,-sz/2), b = P(sx/2,0,-sz/2), c = P(sx/2,0,sz/2), d = P(-sx/2,0,sz/2);
+  const e = P(0,sy,-sz/2), f = P(0,sy,sz/2);
+  this.quad(a, e, f, d, col); this.quad(c, f, e, b, [col[0]*0.8, col[1]*0.8, col[2]*0.8]);
+  this.tri(b, e, a, [col[0]*0.65, col[1]*0.65, col[2]*0.65]);
+  this.tri(d, f, c, [col[0]*0.65, col[1]*0.65, col[2]*0.65]);
+};
+
+// ---------- static world ----------
+const S = new Builder();
+const colliders = [];
+function solid(x, z, r) { colliders.push([x, z, r]); }
+// terrain
+{
+  const N = 96, ext = 230, step = ext * 2 / N;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const x = -ext + i * step, z = -ext + j * step;
+    const pts = [[x, z], [x + step, z], [x + step, z + step], [x, z + step]]
+      .map(([px, pz]) => [px, groundH(px, pz), pz]);
+    const h = pts[0][1], cx = x + step / 2, cz = z + step / 2;
+    let col;
+    if (h < -0.4) col = [0.76, 0.68, 0.47];
+    else if (cx < -128 && h < 2.2) col = [0.87, 0.78, 0.55];
+    else if (h > 30) col = [0.92, 0.94, 0.97];
+    else if (h > 17) col = [0.45, 0.44, 0.46];
+    else if (cx > 55 && cz > 20) col = [0.42, 0.44, 0.47];
+    else if (cz > 128 && cx > 20) col = [0.4, 0.4, 0.42];
+    else {
+      const v = 0.96 + 0.09 * Math.sin(cx * 0.35) * Math.cos(cz * 0.3);
+      col = [0.16 * v, 0.42 * v, 0.2 * v];
+      if (cx < -20 && cz < 40) col = [0.1 * v, 0.36 * v, 0.16 * v];
+    }
+    S.quad(pts[0], pts[1], pts[2], pts[3], col);
+  }
+}
+// roads: city avenues + frontier highway + village lane
+function road(x1, z1, x2, z2, wdt, col = [0.13, 0.13, 0.15]) {
+  const dx = x2 - x1, dz = z2 - z1, l = Math.hypot(dx, dz), nx = -dz / l * wdt / 2, nz = dx / l * wdt / 2;
+  const seg = Math.max(2, Math.floor(l / 8));
+  for (let i = 0; i < seg; i++) {
+    const t0 = i / seg, t1 = (i + 1) / seg;
+    const P = (t, s) => { const x = lerp(x1, x2, t) + nx * s, z = lerp(z1, z2, t) + nz * s; return [x, groundH(x, z) + 0.09, z]; };
+    S.quad(P(t0, -1), P(t0, 1), P(t1, 1), P(t1, -1), col);
+    const M = t => { const x = lerp(x1, x2, t), z = lerp(z1, z2, t); return [x, groundH(x, z) + 0.13, z]; };
+    if (i % 2 === 0) S.quad([M(t0)[0]-0.18,M(t0)[1],M(t0)[2]],[M(t0)[0]+0.18,M(t0)[1],M(t0)[2]],
+                             [M(t1)[0]+0.18,M(t1)[1],M(t1)[2]],[M(t1)[0]-0.18,M(t1)[1],M(t1)[2]], [0.95,0.8,0.3]);
+  }
+}
+road(70, 40, 185, 40, 9); road(70, 92, 190, 92, 10); road(70, 145, 190, 145, 9);
+road(92, 25, 92, 185, 9); road(140, 25, 140, 190, 10); road(178, 30, 178, 180, 8);
+road(70, 92, 8, 30, 8); road(8, 30, -60, 105, 7); road(-60, 105, -150, 128, 6);
+road(8, 30, -18, -92, 6); road(-18, -92, -108, -168, 5);
+road(118, 145, 118, 195, 9);
+// sky bridge over the river gorge
+for (let i = 0; i <= 10; i++) {
+  const x = lerp(-16, 34, i / 10), z = lerp(48, 14, i / 10);
+  S.box(x, 7.4, z, 6.4, 0.7, 7, [0.55, 0.5, 0.46], Math.atan2(34, -50));
+  if (i % 3 === 0) S.cyl(x, groundH(x, z), z, 0.8, 7.4 - groundH(x, z), [0.5, 0.48, 0.46]);
+}
+// city towers with lit windows
+const towerCols = [[0.62,0.66,0.72],[0.55,0.6,0.68],[0.7,0.64,0.58],[0.48,0.56,0.66],[0.66,0.6,0.62]];
+for (let gx = 0; gx < 5; gx++) for (let gz = 0; gz < 5; gz++) {
+  if ((gx === 2 && gz === 2) || rnd() < 0.12) continue;
+  const x = 80 + gx * 24 + rr(-3, 3), z = 52 + gz * 26 + rr(-3, 3);
+  if (Math.abs(z - 92) < 13 || Math.abs(x - 140) < 13) continue;
+  const h = rr(16, 46) * (gx === 2 || gz === 2 ? 1.25 : 1), w = rr(11, 16);
+  const col = towerCols[(gx * 5 + gz) % towerCols.length];
+  S.box(x, h / 2, z, w, h, w, col);
+  S.box(x, h + 0.7, z, w * 0.55, 1.4, w * 0.55, [col[0]*0.7, col[1]*0.7, col[2]*0.75]);
+  for (let wy = 3; wy < h - 2; wy += 3.1) for (let wx = -w/2 + 1.6; wx < w/2 - 1; wx += 2.4) {
+    if (rnd() < 0.45) continue;
+    const lit = rnd() < 0.55 ? [1.0, 0.82, 0.45] : [0.35, 0.55, 0.72];
+    S.box(x + wx, wy, z + w / 2 + 0.06, 1.25, 1.7, 0.12, lit);
+    if (rnd() < 0.6) S.box(x + w / 2 + 0.06, wy, z + wx, 0.12, 1.7, 1.25, lit);
+  }
+  solid(x, z, w * 0.72);
+}
+// plaza fountain + eclipse monument
+S.cyl(118, 0.4, 92, 7, 1.1, [0.75, 0.78, 0.82], 14);
+S.cyl(118, 0.4, 92, 1.1, 6.5, [0.3, 0.32, 0.38], 8);
+S.cone(118, 6.9, 92, 2.6, 3.4, [0.95, 0.62, 0.2], 10);
+solid(118, 92, 7.4);
+// village houses
+for (let i = 0; i < 14; i++) {
+  const a = i / 14 * 6.283, x = -60 + Math.cos(a) * rr(16, 34), z = 105 + Math.sin(a) * rr(14, 30);
+  const y = groundH(x, z), yaw = rr(0, 3.14);
+  const wall = [[0.92,0.85,0.7],[0.88,0.76,0.62],[0.8,0.84,0.86]][i % 3];
+  S.box(x, y + 2.4, z, 8, 4.8, 7, wall, yaw);
+  S.roof(x, y + 4.8, z, 9.2, 3, 8.2, [0.62, 0.3, 0.2], yaw);
+  S.box(x, y + 1.6, z + 3.56, 1.5, 3.1, 0.15, [0.4, 0.26, 0.16], yaw);
+  S.box(x - 2.2, y + 2.8, z + 3.56, 1.4, 1.4, 0.15, [1, 0.84, 0.5], yaw);
+  solid(x, z, 5.2);
+}
+// industrial port: containers, cranes, warehouse
+const contCols = [[0.75,0.3,0.22],[0.2,0.45,0.65],[0.25,0.6,0.35],[0.85,0.6,0.2],[0.5,0.35,0.6]];
+for (let i = 0; i < 34; i++) {
+  const x = rr(70, 185), z = rr(152, 198), y = groundH(x, z);
+  if (Math.abs(x - 118) < 8) continue;
+  S.box(x, y + 1.6, z, 10, 3.2, 4, contCols[i % 5], (i % 2) * 1.57);
+  if (rnd() < 0.4) S.box(x, y + 4.8, z, 10, 3.2, 4, contCols[(i + 2) % 5], (i % 2) * 1.57);
+  solid(x, z, 5.4);
+}
+for (const cx of [84, 152]) {
+  S.box(cx - 7, 13, 196, 1.6, 26, 1.6, [0.85, 0.55, 0.18]);
+  S.box(cx + 7, 13, 196, 1.6, 26, 1.6, [0.85, 0.55, 0.18]);
+  S.box(cx, 26.5, 190, 17, 1.8, 20, [0.9, 0.6, 0.2]);
+  S.box(cx, 19, 183, 3.4, 3, 3.4, [0.3, 0.45, 0.6]);
+  solid(cx, 196, 8);
+}
+S.box(160, 6, 160, 34, 12, 20, [0.58, 0.6, 0.64]);
+S.roof(160, 12, 160, 35, 4, 21, [0.35, 0.4, 0.48]);
+solid(160, 160, 17);
+// lighthouse + observatory + waterfall cliff
+{
+  const x = -168, z = 58, y = groundH(x, z);
+  for (let i = 0; i < 6; i++) S.cyl(x, y + i * 4.4, z, 3.4 - i * 0.22, 4.4, i % 2 ? [0.85,0.3,0.25] : [0.95,0.94,0.9], 12);
+  S.cyl(x, y + 26.4, z, 2.2, 3, [1, 0.85, 0.4], 10);
+  S.cone(x, y + 29.4, z, 3, 3.4, [0.25, 0.27, 0.32], 10);
+  solid(x, z, 4);
+  const ox = -108, oz = -168, oy = groundH(ox, oz);
+  S.cyl(ox, oy, oz, 9, 10, [0.82, 0.84, 0.88], 14);
+  S.cone(ox, oy + 10, oz, 9.4, 7, [0.4, 0.55, 0.7], 14);
+  S.box(ox + 5, oy + 14, oz, 9, 2.2, 2.2, [0.3, 0.32, 0.38], 0.6);
+  solid(ox, oz, 9.6);
+}
+// trees, palms, rocks, lamps
+function tree(x, z, s, pine) {
+  const y = groundH(x, z); if (y < -0.2) return;
+  S.cyl(x, y, z, 0.32 * s, 2.6 * s, [0.38, 0.26, 0.17], 6);
+  if (pine) {
+    S.cone(x, y + 2 * s, z, 2.3 * s, 4.6 * s, [0.09, 0.34, 0.18], 8);
+    S.cone(x, y + 4.4 * s, z, 1.7 * s, 3.8 * s, [0.12, 0.42, 0.2], 8);
+    S.cone(x, y + 6.6 * s, z, 1.1 * s, 3 * s, [0.16, 0.5, 0.24], 8);
+  } else {
+    S.cone(x, y + 2.4 * s, z, 2.9 * s, 3.6 * s, [0.14, 0.5, 0.22], 8);
+    S.cone(x + 1.2 * s, y + 3.4 * s, z + 0.6 * s, 2 * s, 2.8 * s, [0.2, 0.58, 0.26], 7);
+  }
+}
+for (let i = 0; i < 420; i++) {
+  const x = rr(-215, 215), z = rr(-215, 215);
+  if (x > 52 && z > 15) continue;
+  if (dist2(x, z, -60, 105) < 900) continue;
+  if (groundH(x, z) > 26) continue;
+  tree(x, z, rr(0.8, 1.7), x < -30 || z < -40);
+}
+for (let i = 0; i < 46; i++) { // palms on beach + village
+  const x = rr(-158, -128), z = rr(20, 190), y = groundH(x, z);
+  if (y < 0) continue;
+  S.cyl(x, y, z, 0.3, 6.5, [0.55, 0.42, 0.28], 6);
+  for (let f = 0; f < 6; f++) {
+    const a = f / 6 * 6.283;
+    S.cone(x + Math.cos(a) * 2.4, y + 6.2, z + Math.sin(a) * 2.4, 1.5, 1.1, [0.16, 0.55, 0.28], 5);
+  }
+}
+for (let i = 0; i < 130; i++) {
+  const x = rr(-215, 215), z = rr(-215, 215), y = groundH(x, z);
+  if (y < 0 || (x > 52 && z > 15)) continue;
+  const s = rr(0.7, 3.2);
+  S.cone(x, y - 0.3, z, s, s * rr(0.9, 1.8), [0.5, 0.5, 0.52], 6);
+}
+for (let i = 0; i < 26; i++) { // street lamps
+  const x = 76 + i * 4.6, z = i % 2 ? 86 : 98;
+  S.cyl(x, 0.4, z, 0.14, 6.4, [0.25, 0.27, 0.3], 6);
+  S.box(x, 7, z, 0.8, 0.5, 0.8, [1, 0.86, 0.5]);
+}
+// collectible eclipse shards (static glow cones; collected state hides via HUD count only)
+const SHARDS = [];
+for (let i = 0; i < 12; i++) {
+  const [lx, lz] = [LANDMARKS[i % LANDMARKS.length][1] + rr(-14, 14), LANDMARKS[i % LANDMARKS.length][2] + rr(-14, 14)];
+  SHARDS.push({ x: lx, z: lz, got: false });
+}
+
+// ---------- WebGL ----------
+const VS = `attribute vec3 p; attribute vec3 n; attribute vec3 c;
+uniform mat4 mvp; varying vec3 vN; varying vec3 vC; varying vec3 vW;
+void main(){ vN=n; vC=c; vW=p; gl_Position=mvp*vec4(p,1.0); }`;
+const FS = `precision mediump float; varying vec3 vN; varying vec3 vC; varying vec3 vW;
+uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 skyCol; uniform vec3 fogCol;
+uniform vec3 cam; uniform float fogD; uniform float glow;
+void main(){
+  vec3 N=normalize(vN); if(!gl_FrontFacing) N=-N; vec3 L=normalize(sunDir);
+  float dif=max(dot(N,L),0.0);
+  vec3 V=normalize(cam-vW);
+  float spec=pow(max(dot(reflect(-L,N),V),0.0),28.0)*0.35;
+  vec3 col=vC*(0.5+0.68*dif)*sunCol + vC*skyCol*0.36 + spec*sunCol;
+  col+=vC*glow;
+  float d=length(cam-vW);
+  float f=1.0-exp(-fogD*d);
+  col=mix(col,fogCol,clamp(f,0.0,1.0));
+  gl_FragColor=vec4(pow(col,vec3(0.92)),1.0);
+}`;
+function shader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'n'), c: gl.getAttribLocation(prog, 'c') };
+const U = {};
+for (const u of ['mvp','sunDir','sunCol','skyCol','fogCol','cam','fogD','glow']) U[u] = gl.getUniformLocation(prog, u);
+function makeBuf(builder) {
+  const mk = arr => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW); return b; };
+  return { p: mk(builder.p), n: mk(builder.n), c: mk(builder.c), count: builder.p.length / 3 };
+}
+const staticBuf = makeBuf(S);
+const dynBuf = { p: gl.createBuffer(), n: gl.createBuffer(), c: gl.createBuffer(), count: 0 };
+function drawBuf(buf, mvp, cam, env, glow = 0) {
+  gl.uniformMatrix4fv(U.mvp, false, mvp);
+  gl.uniform3fv(U.sunDir, env.sunDir); gl.uniform3fv(U.sunCol, env.sunCol);
+  gl.uniform3fv(U.skyCol, env.skyCol); gl.uniform3fv(U.fogCol, env.fogCol);
+  gl.uniform3fv(U.cam, cam); gl.uniform1f(U.fogD, env.fogD); gl.uniform1f(U.glow, glow);
+  for (const [key, loc] of [['p', A.p], ['n', A.n], ['c', A.c]]) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf[key]);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+  }
+  gl.drawArrays(gl.TRIANGLES, 0, buf.count);
+}
+function uploadDyn(builder) {
+  for (const key of ['p', 'n', 'c']) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, dynBuf[key]);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(builder[key]), gl.DYNAMIC_DRAW);
+  }
+  dynBuf.count = builder.p.length / 3;
+}
+
+// ---------- actors ----------
+function person(b, x, y, z, yaw, skin, shirt, pants, phase, run) {
+  const sw = Math.sin(phase) * (run ? 0.75 : 0.45);
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const at = (dx, dy, dz) => [x + dx * cs + dz * sn, y + dy, z - dx * sn + dz * cs];
+  // legs + shoes
+  for (const s of [-1, 1]) {
+    const fwd = Math.sin(phase + (s > 0 ? 0 : Math.PI)) * (run ? 0.55 : 0.34);
+    let p = at(s * 0.19, 0.55, fwd * 0.5);
+    b.box(p[0], p[1], p[2], 0.3, 1.05, 0.34, pants, yaw);
+    p = at(s * 0.19, 0.09, fwd);
+    b.box(p[0], p[1], p[2], 0.32, 0.18, 0.55, [0.16, 0.15, 0.17], yaw);
+  }
+  // torso, belt, arms, hands
+  let p = at(0, 1.55, 0); b.box(p[0], p[1], p[2], 0.86, 1.05, 0.48, shirt, yaw);
+  p = at(0, 1.06, 0); b.box(p[0], p[1], p[2], 0.88, 0.16, 0.5, [0.25, 0.18, 0.12], yaw);
+  for (const s of [-1, 1]) {
+    const fwd = Math.sin(phase + (s > 0 ? Math.PI : 0)) * (run ? 0.5 : 0.3);
+    p = at(s * 0.58, 1.5, fwd * 0.6);
+    b.box(p[0], p[1], p[2], 0.28, 0.95, 0.3, shirt, yaw);
+    p = at(s * 0.58, 0.98, fwd);
+    b.box(p[0], p[1], p[2], 0.26, 0.3, 0.28, skin, yaw);
+  }
+  // head, hair cap, eyes
+  p = at(0, 2.42, 0); b.box(p[0], p[1], p[2], 0.62, 0.68, 0.6, skin, yaw);
+  p = at(0, 2.82, -0.03); b.box(p[0], p[1], p[2], 0.68, 0.22, 0.66, [0.16, 0.11, 0.08], yaw);
+  for (const s of [-1, 1]) {
+    p = at(s * 0.16, 2.48, 0.31);
+    b.box(p[0], p[1], p[2], 0.09, 0.11, 0.04, [0.08, 0.08, 0.1], yaw);
+  }
+  void sw;
+}
+function car(b, x, y, z, yaw, col, kind = 0) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const at = (dx, dy, dz) => [x + dx * cs + dz * sn, y + dy, z - dx * sn + dz * cs];
+  const L = kind === 2 ? 7.4 : kind === 1 ? 5.6 : 5.0, Wd = kind === 2 ? 2.7 : 2.35;
+  let p = at(0, 0.78, 0); b.box(p[0], p[1], p[2], Wd, 0.85, L, col, yaw);
+  p = at(0, 1.5, kind === 2 ? 1.9 : -0.25);
+  b.box(p[0], p[1], p[2], Wd * 0.86, 0.78, kind === 2 ? 2.1 : L * 0.46, [0.14, 0.22, 0.3], yaw);
+  if (kind === 2) { p = at(0, 1.75, -1.5); b.box(p[0], p[1], p[2], Wd * 0.96, 2.1, 3.9, [0.88, 0.88, 0.86], yaw); }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    p = at(sx * Wd * 0.48, 0.48, sz * L * 0.34);
+    b.cyl(p[0], p[1] - 0.48, p[2], 0.5, 0.96, [0.08, 0.08, 0.09], 9);
+    p = at(sx * Wd * 0.52, 0.48, sz * L * 0.34);
+    b.box(p[0], p[1], p[2], 0.1, 0.42, 0.42, [0.75, 0.77, 0.8], yaw);
+  }
+  for (const sx of [-1, 1]) {
+    p = at(sx * Wd * 0.34, 0.85, L / 2 + 0.04);
+    b.box(p[0], p[1], p[2], 0.5, 0.3, 0.1, [1, 0.92, 0.62], yaw);
+    p = at(sx * Wd * 0.34, 0.88, -L / 2 - 0.04);
+    b.box(p[0], p[1], p[2], 0.5, 0.26, 0.1, [0.9, 0.16, 0.14], yaw);
+  }
+}
+
+// ---------- game state ----------
+const NPC_DEFS = [
+  ['Mara the Cartographer', 112, 84, [0.85,0.45,0.2]], ['Old Tomas', -54, 98, [0.3,0.5,0.35]],
+  ['Ines the Mechanic', 128, 158, [0.75,0.7,0.2]], ['Captain Rook', -140, 118, [0.25,0.35,0.7]],
+  ['Sister Alba', -96, -52, [0.85,0.82,0.75]], ['Professor Venn', -102, -158, [0.45,0.3,0.6]],
+  ['Dario the Trader', 132, 100, [0.7,0.3,0.45]], ['Nia the Fisher', -72, 116, [0.2,0.65,0.6]],
+  ['Guard Sef', 96, 62, [0.3,0.32,0.4]], ['Lina the Runner', 150, 84, [0.9,0.55,0.25]],
+];
+const npcs = NPC_DEFS.map(([name, x, z, shirt], i) => ({
+  name, x, z, home: [x, z], tx: x, tz: z, yaw: rr(0, 6.28), phase: rr(0, 6), shirt,
+  skin: [[0.92,0.72,0.56],[0.72,0.5,0.36],[0.55,0.38,0.27]][i % 3], wait: rr(0, 4),
+}));
+const cars = [
+  { x: 104, z: 88, yaw: Math.PI / 2, col: [0.85, 0.25, 0.2], kind: 0, speed: 0, ai: false },
+  { x: 146, z: 96, yaw: -Math.PI / 2, col: [0.2, 0.45, 0.85], kind: 1, speed: 0, ai: false },
+  { x: 124, z: 166, yaw: 0, col: [0.9, 0.65, 0.18], kind: 2, speed: 0, ai: false },
+  { x: 88, z: 44, yaw: Math.PI / 2, col: [0.3, 0.7, 0.4], kind: 0, speed: 9, ai: true },
+  { x: 172, z: 140, yaw: Math.PI, col: [0.75, 0.75, 0.78], kind: 1, speed: 8, ai: true },
+];
+const MISSIONS = [
+  ['Meet Mara by the Eclipse Monument', 112, 84, 'Mara: "The eclipse route is real. Take my map."'],
+  ['Drive the frontier highway to Palm Village', -60, 105, 'Old Tomas: "You made it. The falls hide the first shard."'],
+  ['Climb to Verdant Falls', -88, -38, 'Sister Alba: "The water remembers the old road."'],
+  ['Reach the Eclipse Lighthouse', -168, 58, 'The beacon flares. A shard hums in your pack.'],
+  ['Deliver the shard to Ironport', 118, 168, 'Ines: "Fitted. Now the observatory can read it."'],
+  ['Ascend to the Old Observatory', -108, -168, 'Professor Venn: "ECLIPSE COMPLETE. The frontier is yours."'],
+];
+const G = {
+  mode: SHOT ? 'play' : 'menu', t: 0, dayT: SHOT === 'map' ? 0.42 : 0.36,
+  px: 104, pz: 78, pyaw: 0.4, pvy: 0, jumpY: 0, phase: 0, hp: 100, stamina: 100,
+  camYaw: 2.6, camPitch: 0.34, camDist: 17, driving: -1, mission: 0, shards: 0,
+  gold: 40, msg: '', msgT: 0, weather: 0, weatherT: 40, quality: 2, muted: false,
+  volume: 0.7, showMap: SHOT === 'map', showJournal: false, paused: false, won: false,
+};
+if (SHOT === 'cover') { G.px = 28; G.pz = 46; G.pyaw = -0.9; G.camYaw = 0.95; G.camPitch = 0.36; G.camDist = 32; G.mission = 1; }
+if (SHOT === 'npc') { G.px = 104; G.pz = 80; G.pyaw = 0.4; G.camYaw = 2.85; G.camPitch = 0.3; G.camDist = 16; G.mission = 1; }
+if (SHOT === 'vehicle') { G.driving = 0; cars[0].x = 42; cars[0].z = 56; cars[0].yaw = -1.05; G.px = 42; G.pz = 56; G.camYaw = 1.35; G.camPitch = 0.32; G.camDist = 21; G.mission = 1; }
+if (SHOT === 'map') { G.px = 104; G.pz = 78; G.camYaw = 2.6; G.camDist = 22; G.mission = 2; }
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (G.mode === 'menu' && (e.code === 'Enter' || e.code === 'Space')) startGame(false);
+  if (G.mode === 'menu' && e.code === 'KeyC') startGame(true);
+  if (e.code === 'KeyM') G.showMap = !G.showMap;
+  if (e.code === 'KeyJ' || e.code === 'KeyI') G.showJournal = !G.showJournal;
+  if (e.code === 'KeyP' || e.code === 'Escape') G.paused = !G.paused;
+  if (e.code === 'KeyN') G.muted = !G.muted;
+  if (e.code === 'KeyG') { G.quality = (G.quality + 1) % 4; DPR = [0.7, 1, 1.5, 2][G.quality]; resize(); say('Quality: ' + ['Low','Medium','High','Ultra'][G.quality]); }
+  if (e.code === 'KeyS' && G.mode === 'play') saveGame();
+  if (e.code === 'KeyE') interact();
+  if (e.code === 'Space' && G.jumpY === 0 && G.driving < 0) G.pvy = 7.5;
+});
+addEventListener('keyup', e => keys[e.code] = false);
+let dragging = false, lx = 0, ly = 0;
+hud.style.pointerEvents = 'auto';
+addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; initAudio(); });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  G.camYaw -= (e.clientX - lx) * 0.005;
+  G.camPitch = clamp(G.camPitch + (e.clientY - ly) * 0.004, 0.05, 1.15);
+  lx = e.clientX; ly = e.clientY;
+});
+addEventListener('wheel', e => G.camDist = clamp(G.camDist + Math.sign(e.deltaY) * 2, 9, 42));
+function say(m) { G.msg = m; G.msgT = 5; document.getElementById('status').textContent = m; }
+function saveGame() {
+  if (SHOT) return;
+  try { localStorage.setItem('eclipse-save', JSON.stringify({ px: G.px, pz: G.pz, mission: G.mission, shards: G.shards, gold: G.gold })); say('Progress saved.'); } catch (e) { /* private mode */ }
+}
+function startGame(cont) {
+  if (cont) {
+    try {
+      const s = JSON.parse(localStorage.getItem('eclipse-save') || 'null');
+      if (s) Object.assign(G, s);
+    } catch (e) { /* fresh start */ }
+  }
+  G.mode = 'play'; initAudio();
+  say('Follow the golden route. WASD move · E interact/drive · M map · J journal');
+}
+function nearestNPC() {
+  let best = null, bd = 30;
+  for (const n of npcs) { const d = dist2(G.px, G.pz, n.x, n.z); if (d < bd) { bd = d; best = n; } }
+  return best;
+}
+function interact() {
+  if (G.mode !== 'play') return;
+  if (G.driving >= 0) {
+    const c = cars[G.driving];
+    G.px = c.x + Math.cos(c.yaw) * 3.4; G.pz = c.z - Math.sin(c.yaw) * 3.4;
+    G.driving = -1; say('You step out onto the frontier road.'); return;
+  }
+  for (let i = 0; i < cars.length; i++) {
+    if (!cars[i].ai && dist2(G.px, G.pz, cars[i].x, cars[i].z) < 42) {
+      G.driving = i; say('Driving. W/S throttle · A/D steer · E exit'); beep(180, 0.25, 'sawtooth'); return;
+    }
+  }
+  const n = nearestNPC();
+  if (n) { say(n.name + ': "Safe roads, explorer. The golden marker is your route."'); beep(660, 0.12, 'sine'); }
+}
+
+// ---------- synthesized audio ----------
+let AC = null, master = null;
+function initAudio() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    master = AC.createGain(); master.gain.value = G.volume * 0.5; master.connect(AC.destination);
+    const notes = [220, 261.6, 329.6, 392, 329.6, 261.6];
+    let step = 0;
+    setInterval(() => {
+      if (!AC || G.muted || G.mode !== 'play') return;
+      beep(notes[step++ % notes.length], 1.6, 'triangle', 0.05);
+    }, 1900);
+  } catch (e) { AC = null; }
+}
+function beep(freq, dur, type = 'sine', vol = 0.14) {
+  if (!AC || G.muted) return;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol * G.volume, AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur);
+  o.connect(g); g.connect(master); o.start(); o.stop(AC.currentTime + dur);
+}
+
+// ---------- simulation ----------
+function blocked(x, z) {
+  for (const [cx, cz, r] of colliders) if (dist2(x, z, cx, cz) < r * r * 0.72) return true;
+  return false;
+}
+function update(dt) {
+  G.t += dt;
+  if (G.msgT > 0) G.msgT -= dt;
+  G.dayT = (G.dayT + dt / 240) % 1;
+  G.weatherT -= dt;
+  if (G.weatherT < 0) { G.weather = (G.weather + 1) % 3; G.weatherT = 55; if (G.weather === 2) say('Rain sweeps the frontier. Roads shine wet.'); }
+  // NPC state machine: idle -> walk to a nearby goal -> idle
+  for (const n of npcs) {
+    const d = Math.hypot(n.tx - n.x, n.tz - n.z);
+    if (d < 1.2) {
+      n.wait -= dt;
+      if (n.wait < 0) {
+        n.tx = n.home[0] + rr(-17, 17); n.tz = n.home[1] + rr(-17, 17); n.wait = rr(2, 7);
+      }
+    } else {
+      const sp = 2.1 * dt;
+      n.yaw = Math.atan2(n.tx - n.x, n.tz - n.z);
+      n.x += Math.sin(n.yaw) * sp; n.z += Math.cos(n.yaw) * sp;
+      n.phase += dt * 7;
+    }
+  }
+  // traffic cars loop the city avenues
+  for (const c of cars) if (c.ai) {
+    c.x += Math.sin(c.yaw) * c.speed * dt; c.z += Math.cos(c.yaw) * c.speed * dt;
+    if (c.x > 188) { c.x = 188; c.yaw = Math.PI; }
+    if (c.x < 74) { c.x = 74; c.yaw = 0; }
+    if (c.z > 182) { c.z = 182; c.yaw = -Math.PI / 2; }
+    if (c.z < 34) { c.z = 34; c.yaw = Math.PI / 2; }
+  }
+  if (G.mode !== 'play' || G.paused) return;
+  const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+  const side = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+  if (G.driving >= 0) {
+    const c = cars[G.driving];
+    c.speed = clamp(c.speed + fwd * 15 * dt - c.speed * 0.55 * dt, -11, 30);
+    if (keys.Space) c.speed *= Math.pow(0.12, dt);
+    c.yaw -= side * dt * clamp(c.speed / 13, -1.4, 1.4) * 0.85;
+    const nx = c.x + Math.sin(c.yaw) * c.speed * dt, nz = c.z + Math.cos(c.yaw) * c.speed * dt;
+    if (!blocked(nx, nz) && Math.abs(nx) < 222 && Math.abs(nz) < 222) { c.x = nx; c.z = nz; }
+    else c.speed *= 0.35;
+    G.px = c.x; G.pz = c.z; G.pyaw = c.yaw;
+    if (Math.abs(c.speed) > 4 && Math.random() < dt * 2) beep(70 + Math.abs(c.speed) * 3, 0.3, 'sawtooth', 0.035);
+  } else if (fwd || side) {
+    const sprint = (keys.ShiftLeft || keys.ShiftRight) && G.stamina > 1;
+    const sp = sprint ? 13.5 : 7.2;
+    G.stamina = clamp(G.stamina + (sprint ? -22 : 13) * dt, 0, 100);
+    const ang = Math.atan2(side, fwd) + G.camYaw + Math.PI;
+    G.pyaw = ang;
+    const nx = G.px + Math.sin(ang) * sp * dt, nz = G.pz + Math.cos(ang) * sp * dt;
+    if (!blocked(nx, nz) && Math.abs(nx) < 224 && Math.abs(nz) < 224) { G.px = nx; G.pz = nz; }
+    G.phase += dt * (sprint ? 13 : 9);
+    if (Math.random() < dt * (sprint ? 3.4 : 2.2)) beep(95, 0.07, 'sine', 0.045);
+  } else {
+    G.stamina = clamp(G.stamina + 16 * dt, 0, 100);
+    G.phase += dt * 1.6;
+  }
+  if (G.pvy !== 0 || G.jumpY > 0) {
+    G.jumpY += G.pvy * dt; G.pvy -= 22 * dt;
+    if (G.jumpY <= 0) { G.jumpY = 0; G.pvy = 0; }
+  }
+  // shards + mission progress
+  for (const s of SHARDS) if (!s.got && dist2(G.px, G.pz, s.x, s.z) < 20) {
+    s.got = true; G.shards++; G.gold += 25; say('Eclipse shard collected (' + G.shards + '/12)  +25 gold');
+    beep(880, 0.3, 'sine'); beep(1320, 0.4, 'sine', 0.08);
+  }
+  if (G.mission < MISSIONS.length) {
+    const [, mx, mz, done] = MISSIONS[G.mission];
+    if (dist2(G.px, G.pz, mx, mz) < 90) {
+      say(done); beep(523, 0.35, 'triangle'); beep(784, 0.5, 'triangle', 0.1);
+      G.mission++; G.gold += 60;
+      if (G.mission >= MISSIONS.length) G.won = true;
+      saveGame();
+    }
+  }
+}
+
+// ---------- render ----------
+function environment() {
+  const sunA = (G.dayT - 0.25) * Math.PI * 2;
+  const elev = Math.sin(sunA), az = Math.cos(sunA);
+  const day = clamp(elev * 1.6 + 0.35, 0.06, 1);
+  const dusk = clamp(1 - Math.abs(elev) * 3.2, 0, 1);
+  const rain = G.weather === 2 ? 0.72 : 1;
+  return {
+    sunDir: [az * 0.7, Math.max(elev, 0.08), 0.45],
+    sunCol: [lerp(0.25, 1.05, day) * rain, lerp(0.3, 0.98, day) * rain, lerp(0.5, 0.9, day)],
+    skyCol: [lerp(0.05, 0.35, day), lerp(0.08, 0.5, day), lerp(0.18, 0.72, day)],
+    fogCol: [lerp(0.06, 0.62, day) + dusk * 0.22, lerp(0.09, 0.72, day) + dusk * 0.05, lerp(0.2, 0.85, day)],
+    fogD: (G.weather === 2 ? 0.0042 : G.weather === 1 ? 0.0028 : 0.0017) * [1.5, 1.2, 1, 0.75][G.quality],
+    day, dusk,
+  };
+}
+function render() {
+  const env = environment();
+  gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(env.fogCol[0], env.fogCol[1], env.fogCol[2], 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const focus = G.driving >= 0 ? cars[G.driving] : { x: G.px, z: G.pz };
+  const fy = groundH(focus.x, focus.z) + 3.2;
+  const cam = [
+    focus.x + Math.sin(G.camYaw) * Math.cos(G.camPitch) * G.camDist,
+    fy + Math.sin(G.camPitch) * G.camDist,
+    focus.z + Math.cos(G.camYaw) * Math.cos(G.camPitch) * G.camDist,
+  ];
+  cam[1] = Math.max(cam[1], groundH(cam[0], cam[2]) + 2.4);
+  const mvp = mul(persp(1.02, W / H, 0.1, 620), look(cam, [focus.x, fy, focus.z], [0, 1, 0]));
+  drawBuf(staticBuf, mvp, cam, env);
+  // dynamic: water, shards, NPCs, cars, player, rain streaks as thin boxes
+  const D = new Builder();
+  const wob = Math.sin(G.t * 1.4) * 0.14;
+  D.box(-196, -0.55 + wob, 0, 92, 0.35, 470, [0.1, 0.42, 0.62]);
+  D.box(-18, groundH(-18, -92) + 0.25 + wob * 0.5, -92, 54, 0.3, 40, [0.16, 0.5, 0.66]);
+  for (const s of SHARDS) if (!s.got) {
+    const y = groundH(s.x, s.z) + 2.4 + Math.sin(G.t * 2.4 + s.x) * 0.5;
+    D.cone(s.x, y, s.z, 0.85, 2.3, [1, 0.72, 0.22], 6);
+    D.cone(s.x, y + 2.3, s.z, 0.85, -1.6, [0.95, 0.5, 0.16], 6);
+  }
+  // golden route beacon at mission target
+  if (G.mission < MISSIONS.length) {
+    const [, mx, mz] = MISSIONS[G.mission];
+    D.cyl(mx, groundH(mx, mz), mz, 1.5, 34, [1, 0.78, 0.25], 10);
+    D.cone(mx, groundH(mx, mz) + 15 + Math.sin(G.t * 3) * 1.2, mz, 2.2, -4, [1, 0.62, 0.16], 8);
+  }
+  for (const n of npcs) person(D, n.x, groundH(n.x, n.z), n.z, n.yaw, n.skin, n.shirt, [0.24, 0.26, 0.34], n.phase, false);
+  for (const c of cars) car(D, c.x, groundH(c.x, c.z) + 0.12, c.z, c.yaw, c.col, c.kind);
+  if (G.driving < 0)
+    person(D, G.px, groundH(G.px, G.pz) + G.jumpY, G.pz, G.pyaw,
+      [0.92, 0.7, 0.54], [0.92, 0.48, 0.16], [0.18, 0.24, 0.38], G.phase,
+      !!(keys.ShiftLeft || keys.ShiftRight));
+  for (let i = 0; i < 22; i++) { // drifting clouds
+    const cx = ((i * 83.7 + G.t * 1.6) % 520) - 260, cz = ((i * 61.3) % 440) - 220;
+    D.box(cx, 74 + (i % 5) * 5, cz, 26 + (i % 4) * 8, 2.6, 11, [0.96, 0.97, 1]);
+    D.box(cx + 9, 76 + (i % 5) * 5, cz + 3, 16, 2.2, 9, [0.9, 0.93, 0.98]);
+  }
+  if (G.weather === 2) {
+    for (let i = 0; i < 130; i++) {
+      const x = focus.x + ((i * 37.7 + G.t * 26) % 70) - 35;
+      const z = focus.z + ((i * 53.3) % 70) - 35;
+      const y = fy + 16 - ((i * 29.1 + G.t * 34) % 30);
+      D.box(x, y, z, 0.045, 1.5, 0.045, [0.75, 0.85, 0.95]);
+    }
+  }
+  uploadDyn(D);
+  drawBuf(dynBuf, mvp, cam, env, 0.06);
+  drawHUD(env);
+}
+
+// ---------- HUD / menus / map ----------
+function panel(x, y, w, h, fill = 'rgba(8,18,30,0.72)') {
+  ctx.fillStyle = fill;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,196,92,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+}
+function text(s, x, y, size = 16, col = '#fff', align = 'left', weight = 600) {
+  ctx.font = weight + ' ' + size + 'px system-ui, sans-serif';
+  ctx.textAlign = align; ctx.fillStyle = col;
+  ctx.shadowColor = 'rgba(0,0,0,0.65)'; ctx.shadowBlur = 4;
+  ctx.fillText(s, x, y); ctx.shadowBlur = 0;
+}
+function bar(x, y, w, frac, col, label) {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x, y, w, 13);
+  ctx.fillStyle = col; ctx.fillRect(x + 1, y + 1, (w - 2) * clamp(frac, 0, 1), 11);
+  text(label, x + 6, y + 11, 10, '#fff');
+}
+function worldToMap(x, z, mx, my, ms) {
+  return [mx + (x + 230) / 460 * ms, my + (z + 230) / 460 * ms];
+}
+function drawMap(mx, my, ms, full) {
+  ctx.save();
+  ctx.beginPath(); ctx.roundRect(mx, my, ms, ms, full ? 16 : 12); ctx.clip();
+  const grad = ctx.createLinearGradient(mx, my, mx + ms, my + ms);
+  grad.addColorStop(0, '#274d33'); grad.addColorStop(0.55, '#3d6b3a'); grad.addColorStop(1, '#5b6b52');
+  ctx.fillStyle = grad; ctx.fillRect(mx, my, ms, ms);
+  ctx.fillStyle = '#1d5f86'; ctx.fillRect(mx, my, ms * 0.17, ms);              // sea
+  ctx.fillStyle = '#8d9299';
+  let [ax, ay] = worldToMap(58, 18, mx, my, ms);
+  ctx.fillRect(ax, ay, ms * 0.31, ms * 0.42);                                  // city
+  ctx.fillStyle = '#6f7276';
+  [ax, ay] = worldToMap(58, 128, mx, my, ms);
+  ctx.fillRect(ax, ay, ms * 0.31, ms * 0.17);                                  // port
+  ctx.strokeStyle = '#e8d9a0'; ctx.lineWidth = full ? 3 : 2;
+  ctx.beginPath();
+  const route = [[118, 92], [8, 30], [-60, 105], [-88, -38], [-168, 58], [118, 168], [-108, -168]];
+  route.forEach(([x, z], i) => { const [px, py] = worldToMap(x, z, mx, my, ms); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+  ctx.stroke();
+  for (const [name, x, z] of LANDMARKS) {
+    const [px, py] = worldToMap(x, z, mx, my, ms);
+    ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(px, py, full ? 5 : 3, 0, 7); ctx.fill();
+    if (full) text(name, px + 8, py + 4, 13, '#fff');
+  }
+  if (G.mission < MISSIONS.length) {
+    const [px, py] = worldToMap(MISSIONS[G.mission][1], MISSIONS[G.mission][2], mx, my, ms);
+    ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(px, py, full ? 13 : 8, 0, 7); ctx.stroke();
+    text('◆', px, py + 5, full ? 18 : 12, '#ff9f1c', 'center', 900);
+  }
+  const [px, py] = worldToMap(G.px, G.pz, mx, my, ms);
+  ctx.save(); ctx.translate(px, py); ctx.rotate(-G.pyaw + Math.PI);
+  ctx.fillStyle = '#fff'; ctx.beginPath();
+  ctx.moveTo(0, -9); ctx.lineTo(6, 7); ctx.lineTo(-6, 7); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,209,102,0.8)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(mx, my, ms, ms, full ? 16 : 12); ctx.stroke();
+}
+function drawHUD(env) {
+  ctx.clearRect(0, 0, W, H);
+  if (G.mode === 'menu') {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, 'rgba(4,10,20,0.12)'); g.addColorStop(1, 'rgba(4,10,20,0.72)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    text('ECLIPSE', W / 2, H * 0.3, 92, '#ffd166', 'center', 900);
+    text('L O S T   F R O N T I E R', W / 2, H * 0.3 + 52, 30, '#fff', 'center', 800);
+    text('A 3D open world: city · forest · mountains · village · beach · ironport', W / 2, H * 0.3 + 92, 18, '#dceeff', 'center');
+    panel(W / 2 - 230, H * 0.58, 460, 150);
+    text('ENTER — New Game', W / 2, H * 0.58 + 48, 24, '#fff', 'center', 800);
+    text('C — Continue saved journey', W / 2, H * 0.58 + 88, 19, '#dceeff', 'center');
+    text('WASD move · mouse camera · E talk/drive · M map · J journal', W / 2, H * 0.58 + 124, 15, '#bcd6ea', 'center');
+    return;
+  }
+  // top-left vitals
+  panel(16, 16, 258, 104);
+  text('ECLIPSE · Lost Frontier', 30, 42, 17, '#ffd166', 'left', 900);
+  bar(30, 54, 200, G.hp / 100, '#e63946', 'HEALTH ' + Math.round(G.hp));
+  bar(30, 74, 200, G.stamina / 100, '#2ec4b6', 'STAMINA');
+  text('◆ ' + G.shards + '/12 shards    ◎ ' + G.gold + ' gold', 30, 108, 14, '#ffe9b8');
+  // compass
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const heading = ((Math.atan2(Math.sin(G.pyaw), Math.cos(G.pyaw)) * 180 / Math.PI) + 360) % 360;
+  panel(W / 2 - 190, 14, 380, 38);
+  for (let i = -3; i <= 3; i++) {
+    const idx = ((Math.round(heading / 45) + i) % 8 + 8) % 8;
+    text(dirs[idx], W / 2 + i * 52, 40, i === 0 ? 19 : 14, i === 0 ? '#ffd166' : '#cfe6f5', 'center', 900);
+  }
+  // mission tracker
+  panel(16, H - 118, 430, 100);
+  if (G.mission < MISSIONS.length) {
+    const [title, mx, mz] = MISSIONS[G.mission];
+    const d = Math.round(Math.hypot(mx - G.px, mz - G.pz));
+    text('MISSION ' + (G.mission + 1) + '/' + MISSIONS.length, 30, H - 88, 13, '#ffd166', 'left', 900);
+    text(title, 30, H - 62, 17, '#fff', 'left', 800);
+    text('◆ ' + d + ' m — follow the golden beacon', 30, H - 36, 14, '#ffe9b8');
+  } else {
+    text('ECLIPSE COMPLETE', 30, H - 82, 20, '#ffd166', 'left', 900);
+    text('Free-roam the whole frontier. R restart · M map', 30, H - 52, 15, '#fff');
+  }
+  // minimap + clock/weather
+  drawMap(W - 196, 16, 180, false);
+  const hh = Math.floor(G.dayT * 24), mm = Math.floor((G.dayT * 24 - hh) * 60);
+  panel(W - 196, 204, 180, 40);
+  text(String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0') + '  ' +
+    ['☀ Clear', '☁ Cloudy', '🌧 Rain'][G.weather], W - 106, 230, 15, '#fff', 'center', 800);
+  // interaction prompt
+  let prompt = '';
+  if (G.driving >= 0) prompt = 'E — exit vehicle    Space — brake    ' + Math.abs(Math.round(cars[G.driving].speed * 3.6)) + ' km/h';
+  else if (cars.some(c => !c.ai && dist2(G.px, G.pz, c.x, c.z) < 42)) prompt = 'E — enter vehicle';
+  else if (nearestNPC()) prompt = 'E — talk to ' + nearestNPC().name;
+  if (prompt) {
+    panel(W / 2 - 210, H - 74, 420, 42);
+    text(prompt, W / 2, H - 47, 16, '#fff', 'center', 800);
+  }
+  if (G.msgT > 0 && G.msg) {
+    panel(W / 2 - 360, 64, 720, 46, 'rgba(20,26,18,0.8)');
+    text(G.msg, W / 2, 93, 16, '#fff7dd', 'center', 700);
+  }
+  if (G.showMap) {
+    ctx.fillStyle = 'rgba(4,10,18,0.66)'; ctx.fillRect(0, 0, W, H);
+    const ms = Math.min(W, H) - 90;
+    drawMap((W - ms) / 2, 45, ms, true);
+    text('LOST FRONTIER — golden route, landmarks and active mission (M to close)',
+      W / 2, 34, 18, '#ffd166', 'center', 900);
+  }
+  if (G.showJournal) {
+    panel(W / 2 - 300, 90, 600, 430, 'rgba(10,20,34,0.92)');
+    text('QUEST JOURNAL', W / 2, 132, 26, '#ffd166', 'center', 900);
+    MISSIONS.forEach(([title], i) => {
+      const st = i < G.mission ? '✓' : i === G.mission ? '◆' : '·';
+      text(st + '  ' + title, W / 2 - 262, 178 + i * 38, 17,
+        i < G.mission ? '#9fe8b1' : i === G.mission ? '#fff' : '#9fb8cc');
+    });
+    text('INVENTORY — ◆ ' + G.shards + ' eclipse shards · ◎ ' + G.gold + ' gold · map of Mara',
+      W / 2, 448, 16, '#ffe9b8', 'center', 800);
+    text('J / I to close', W / 2, 492, 14, '#bcd6ea', 'center');
+  }
+  if (G.paused) {
+    ctx.fillStyle = 'rgba(4,10,18,0.62)'; ctx.fillRect(0, 0, W, H);
+    panel(W / 2 - 250, H / 2 - 170, 500, 340, 'rgba(10,20,34,0.94)');
+    text('PAUSED', W / 2, H / 2 - 112, 36, '#ffd166', 'center', 900);
+    const rows = [
+      'P / Esc — resume', 'G — graphics quality: ' + ['Low','Medium','High','Ultra'][G.quality],
+      'N — sound: ' + (G.muted ? 'muted' : 'on'), 'S — save progress',
+      'M — world map', 'J — quest journal + inventory',
+      'WASD move · Shift sprint · Space jump/brake · E interact',
+    ];
+    rows.forEach((r, i) => text(r, W / 2, H / 2 - 58 + i * 36, 17, '#eaf6ff', 'center'));
+  }
+  void env;
+}
+addEventListener('keydown', e => {
+  if (e.code === 'KeyR' && G.mode === 'play') {
+    G.px = 104; G.pz = 78; G.driving = -1; G.hp = 100; say('Back at Solace City plaza.');
+  }
+});
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  update(dt); render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

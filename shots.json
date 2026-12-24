@@ -1,0 +1,6 @@
+[
+  { "name": "1-cinematic-world.jpg", "query": "?shot=cover&seed=1" },
+  { "name": "2-character-npc.jpg", "query": "?shot=npc&seed=1" },
+  { "name": "3-vehicle.jpg", "query": "?shot=vehicle&seed=1" },
+  { "name": "4-map-mission.jpg", "query": "?shot=map&seed=1" }
+]
