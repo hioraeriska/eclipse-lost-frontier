@@ -3,10 +3,12 @@
 // port on foot or by car, talk to living NPCs, fight umbra hounds and iron
 // sentinels, run the checkpoint race, and follow the eclipse route.
 // Modules: combat.js (enemies), activities.js (race + levels),
-// labels.js (world nameplates). This file: world, render, HUD, input.
+// labels.js (world nameplates), props.js (city dressing: market,
+// banners, planter trees, signs). This file: world, render, HUD, input.
 import { createEnemies, updateEnemies, swingBlade, nearestThreat } from './combat.js';
 import { RACE_GATES, createRace, startRace, updateRace, formatClock, xpForLevel, awardXp, bladePower } from './activities.js';
 import { drawLabels } from './labels.js';
+import { buildDressing } from './props.js';
 const glc = document.getElementById('gl'), hud = document.getElementById('hud');
 const gl = glc.getContext('webgl', { antialias: true });
 const ctx = hud.getContext('2d');
@@ -132,24 +134,29 @@ function solid(x, z, r) { colliders.push([x, z, r]); }
     else if (cx < -128 && h < 2.2) col = [0.87, 0.78, 0.55];
     else if (h > 30) col = [0.92, 0.94, 0.97];
     else if (h > 17) col = [0.45, 0.44, 0.46];
-    else if (cx > 55 && cz > 20) col = [0.42, 0.44, 0.47];
-    else if (cz > 128 && cx > 20) col = [0.4, 0.4, 0.42];
+    else if (cx > 55 && cz > 20 && cz < 132) {
+      const chk = (Math.floor(cx / 9.6) + Math.floor(cz / 9.6)) % 2;
+      col = chk ? [0.78, 0.68, 0.52] : [0.72, 0.62, 0.48];   // warm plaza stone
+    }
+    else if (cz > 128 && cx > 20) col = [0.38, 0.44, 0.52];
     else {
       const v = 0.96 + 0.09 * Math.sin(cx * 0.35) * Math.cos(cz * 0.3);
-      col = [0.16 * v, 0.42 * v, 0.2 * v];
+      col = [0.14 * v, 0.52 * v, 0.22 * v];
       if (cx < -20 && cz < 40) col = [0.1 * v, 0.36 * v, 0.16 * v];
     }
     S.quad(pts[0], pts[1], pts[2], pts[3], col);
   }
 }
 // roads: city avenues + frontier highway + village lane
-function road(x1, z1, x2, z2, wdt, col = [0.13, 0.13, 0.15]) {
+function road(x1, z1, x2, z2, wdt, col = [0.22, 0.21, 0.3]) {
   const dx = x2 - x1, dz = z2 - z1, l = Math.hypot(dx, dz), nx = -dz / l * wdt / 2, nz = dx / l * wdt / 2;
   const seg = Math.max(2, Math.floor(l / 8));
   for (let i = 0; i < seg; i++) {
     const t0 = i / seg, t1 = (i + 1) / seg;
     const P = (t, s) => { const x = lerp(x1, x2, t) + nx * s, z = lerp(z1, z2, t) + nz * s; return [x, groundH(x, z) + 0.09, z]; };
     S.quad(P(t0, -1), P(t0, 1), P(t1, 1), P(t1, -1), col);
+    for (const e of [-0.94, 0.82])   // painted edge lines
+      S.quad(P(t0, e), P(t0, e + 0.12), P(t1, e + 0.12), P(t1, e), [0.92, 0.9, 0.8]);
     const M = t => { const x = lerp(x1, x2, t), z = lerp(z1, z2, t); return [x, groundH(x, z) + 0.13, z]; };
     if (i % 2 === 0) S.quad([M(t0)[0]-0.18,M(t0)[1],M(t0)[2]],[M(t0)[0]+0.18,M(t0)[1],M(t0)[2]],
                              [M(t1)[0]+0.18,M(t1)[1],M(t1)[2]],[M(t1)[0]-0.18,M(t1)[1],M(t1)[2]], [0.95,0.8,0.3]);
@@ -167,7 +174,7 @@ for (let i = 0; i <= 10; i++) {
   if (i % 3 === 0) S.cyl(x, groundH(x, z), z, 0.8, 7.4 - groundH(x, z), [0.5, 0.48, 0.46]);
 }
 // city towers with lit windows
-const towerCols = [[0.62,0.66,0.72],[0.55,0.6,0.68],[0.7,0.64,0.58],[0.48,0.56,0.66],[0.66,0.6,0.62]];
+const towerCols = [[0.9,0.55,0.42],[0.35,0.68,0.72],[0.95,0.78,0.45],[0.62,0.5,0.85],[0.45,0.72,0.55],[0.92,0.62,0.68],[0.5,0.62,0.92]];
 for (let gx = 0; gx < 5; gx++) for (let gz = 0; gz < 5; gz++) {
   if ((gx === 2 && gz === 2) || rnd() < 0.12) continue;
   const x = 80 + gx * 24 + rr(-3, 3), z = 52 + gz * 26 + rr(-3, 3);
@@ -176,16 +183,24 @@ for (let gx = 0; gx < 5; gx++) for (let gz = 0; gz < 5; gz++) {
   const col = towerCols[(gx * 5 + gz) % towerCols.length];
   S.box(x, h / 2, z, w, h, w, col);
   S.box(x, h + 0.7, z, w * 0.55, 1.4, w * 0.55, [col[0]*0.7, col[1]*0.7, col[2]*0.75]);
+  for (let band = 8; band < h - 3; band += 9)   // jewel floor bands
+    S.box(x, band, z, w + 0.35, 0.85, w + 0.35, [1 - col[0] * 0.55, 0.72, 0.3 + col[2] * 0.5]);
+  S.box(x, 3.1, z + w / 2 + 1.1, w * 0.9, 0.35, 2.4, [0.92, 0.34, 0.3]);  // shop awning
+  S.box(x, 1.7, z + w / 2 + 0.12, w * 0.72, 3.2, 0.24, [0.25, 0.75, 0.85]); // glass storefront
+  S.cone(x - w * 0.28, h + 1.2, z, 2.4, 3.4, [0.16, 0.62, 0.32], 8);      // roof garden
+  S.cone(x + w * 0.3, h + 1.2, z + w * 0.2, 1.8, 2.6, [0.94, 0.55, 0.7], 8);
   for (let wy = 3; wy < h - 2; wy += 3.1) for (let wx = -w/2 + 1.6; wx < w/2 - 1; wx += 2.4) {
     if (rnd() < 0.45) continue;
-    const lit = rnd() < 0.55 ? [1.0, 0.82, 0.45] : [0.35, 0.55, 0.72];
-    S.box(x + wx, wy, z + w / 2 + 0.06, 1.25, 1.7, 0.12, lit);
+    const lit = rnd() < 0.6 ? [1.0, 0.84, 0.42] : [0.45, 0.82, 0.95];
+    S.box(x + wx, wy, z + w / 2 + 0.06, 1.5, 1.9, 0.12, lit);
     if (rnd() < 0.6) S.box(x + w / 2 + 0.06, wy, z + wx, 0.12, 1.7, 1.25, lit);
   }
   solid(x, z, w * 0.72);
 }
 // plaza fountain + eclipse monument
-S.cyl(118, 0.4, 92, 7, 1.1, [0.75, 0.78, 0.82], 14);
+S.cyl(118, 0.4, 92, 7, 1.1, [0.16, 0.72, 0.78], 14);
+S.cyl(118, 1.1, 92, 5.6, 0.5, [0.35, 0.82, 0.9], 14);
+S.cone(118, 1.35, 92, 6.9, 0.45, [0.3, 0.78, 0.88], 14);   // fountain water cap
 S.cyl(118, 0.4, 92, 1.1, 6.5, [0.3, 0.32, 0.38], 8);
 S.cone(118, 6.9, 92, 2.6, 3.4, [0.95, 0.62, 0.2], 10);
 solid(118, 92, 7.4);
@@ -193,9 +208,9 @@ solid(118, 92, 7.4);
 for (let i = 0; i < 14; i++) {
   const a = i / 14 * 6.283, x = -60 + Math.cos(a) * rr(16, 34), z = 105 + Math.sin(a) * rr(14, 30);
   const y = groundH(x, z), yaw = rr(0, 3.14);
-  const wall = [[0.92,0.85,0.7],[0.88,0.76,0.62],[0.8,0.84,0.86]][i % 3];
+  const wall = [[0.98,0.88,0.68],[0.96,0.72,0.55],[0.68,0.88,0.9],[0.95,0.8,0.85]][i % 4];
   S.box(x, y + 2.4, z, 8, 4.8, 7, wall, yaw);
-  S.roof(x, y + 4.8, z, 9.2, 3, 8.2, [0.62, 0.3, 0.2], yaw);
+  S.roof(x, y + 4.8, z, 9.2, 3, 8.2, [[0.85,0.32,0.22],[0.15,0.62,0.66],[0.6,0.36,0.82],[0.92,0.58,0.16]][i % 4], yaw);
   S.box(x, y + 1.6, z + 3.56, 1.5, 3.1, 0.15, [0.4, 0.26, 0.16], yaw);
   S.box(x - 2.2, y + 2.8, z + 3.56, 1.4, 1.4, 0.15, [1, 0.84, 0.5], yaw);
   solid(x, z, 5.2);
@@ -269,9 +284,10 @@ for (let i = 0; i < 130; i++) {
 }
 for (let i = 0; i < 26; i++) { // street lamps
   const x = 76 + i * 4.6, z = i % 2 ? 86 : 98;
-  S.cyl(x, 0.4, z, 0.14, 6.4, [0.25, 0.27, 0.3], 6);
-  S.box(x, 7, z, 0.8, 0.5, 0.8, [1, 0.86, 0.5]);
+  S.cyl(x, 0.4, z, 0.13, 5.6, [0.14, 0.34, 0.4], 6);
+  S.cone(x, 5.9, z, 0.55, 0.9, [1, 0.8, 0.35], 8);
 }
+buildDressing(S, groundH, solid);
 // collectible eclipse shards (static glow cones; collected state hides via HUD count only)
 const SHARDS = [];
 for (let i = 0; i < 12; i++) {
@@ -291,7 +307,9 @@ void main(){
   float dif=max(dot(N,L),0.0);
   vec3 V=normalize(cam-vW);
   float spec=pow(max(dot(reflect(-L,N),V),0.0),28.0)*0.35;
-  vec3 col=vC*(0.5+0.68*dif)*sunCol + vC*skyCol*0.36 + spec*sunCol;
+  vec3 col=vC*(0.52+0.72*dif)*sunCol + vC*skyCol*0.34 + spec*sunCol;
+  float lum=dot(col,vec3(0.299,0.587,0.114));
+  col=mix(vec3(lum),col,1.16)*vec3(1.04,1.0,0.96);
   col+=vC*glow;
   float d=length(cam-vW);
   float f=1.0-exp(-fogD*d);
@@ -415,6 +433,8 @@ const MISSIONS = [
   ['Climb to Verdant Falls', -88, -38, 'Sister Alba: "The water remembers the old road."'],
   ['Reach the Eclipse Lighthouse', -168, 58, 'The beacon flares. A shard hums in your pack.'],
   ['Deliver the shard to Ironport', 118, 168, 'Ines: "Fitted. Now the observatory can read it."'],
+  ['Cross the Sky Bridge at golden hour', 8, 30, 'The gorge wind carries festival bells from Solace City.'],
+  ['Rest at Mirror Lake, then climb', -18, -92, 'Sister Alba: "Still water, steady heart. The Warden waits above."'],
   ['Ascend to the Old Observatory', -108, -168, 'Professor Venn: "ECLIPSE COMPLETE. The frontier is yours."'],
 ];
 const G = {
@@ -424,6 +444,7 @@ const G = {
   gold: 40, msg: '', msgT: 0, weather: 0, weatherT: 40, quality: 2, muted: false,
   volume: 0.7, showMap: SHOT === 'map', showJournal: false, paused: false, won: false,
   level: 1, xp: 0, kills: 0, potions: 3, swingT: 0, swingCd: 0, hurtT: 0, wardenDown: false,
+  boltCd: 0, boltT: 0, boltX: 0, boltZ: 0,
 };
 const enemies = createEnemies();
 const race = createRace();
@@ -431,16 +452,22 @@ let lastMVP = null;
 // Screenshot staging: reachable mid-game state, framed so the first
 // frame reads dense — city towers, named people, car, route, labels.
 if (SHOT === 'cover') {
-  G.px = 104; G.pz = 92; G.pyaw = -1.15; G.camYaw = -1.57; G.camPitch = 0.22; G.camDist = 21; G.dayT = 0.34;
-  cars[0].x = 128; cars[0].z = 97; cars[0].yaw = 1.35;
+  G.px = 102; G.pz = 92; G.pyaw = 1.35; G.camYaw = -1.66; G.camPitch = 0.33; G.camDist = 18; G.dayT = 0.4;
+  cars[0].x = 111; cars[0].z = 84.8; cars[0].yaw = 1.5;
+  cars[1].x = 136; cars[1].z = 88.5; cars[1].yaw = -1.62;
   G.mission = 1; G.shards = 5; G.gold = 265; G.level = 3; G.xp = 96; G.kills = 4;
-  const coverHound = enemies[5]; coverHound.x = 148; coverHound.z = 64; coverHound.yaw = -2.4;
+  npcs[0].x = 105; npcs[0].z = 88.3; npcs[0].yaw = -1.2;      // Mara
+  npcs[6].x = 105.5; npcs[6].z = 96.3; npcs[6].yaw = 2.6;       // Dario
+  npcs[9].x = 109; npcs[9].z = 92.8; npcs[9].yaw = -2.2;      // Lina
+  for (const n of [npcs[0], npcs[6], npcs[9]]) { n.tx = n.x; n.tz = n.z; n.wait = 999; }
+  const coverHound = enemies[5]; coverHound.x = 66; coverHound.z = 30; coverHound.yaw = -2.4;
 }
 if (SHOT === 'npc') {
-  G.px = 102; G.pz = 76; G.pyaw = 2.9; G.camYaw = -0.35; G.camPitch = 0.26; G.camDist = 19;
+  G.px = 104; G.pz = 85; G.pyaw = 1.1; G.camYaw = -1.15; G.camPitch = 0.3; G.camDist = 17; G.hp = 64;
   cars[0].x = 124; cars[0].z = 97; cars[0].yaw = 1.2;
   G.mission = 1; G.shards = 3; G.gold = 180; G.level = 2; G.xp = 64; G.kills = 2; G.swingT = 0.16;
-  const hound = enemies[5]; hound.x = 110; hound.z = 86; hound.yaw = -2.2; hound.hp = 31;
+  G.boltT = 0.22; G.boltX = 111; G.boltZ = 88.5; G.dayT = 0.4;
+  const hound = enemies[5]; hound.x = 111; hound.z = 88.5; hound.yaw = -2.2; hound.hp = 31;
 }
 if (SHOT === 'vehicle') {
   G.driving = 0; cars[0].x = 42; cars[0].z = 56; cars[0].yaw = -1.05; G.px = 42; G.pz = 56;
@@ -463,6 +490,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyS' && G.mode === 'play') saveGame();
   if (e.code === 'KeyE') interact();
   if (e.code === 'KeyF') attack();
+  if (e.code === 'KeyB') shardBolt();
   if (e.code === 'KeyQ') drinkPotion();
   if (e.code === 'KeyT' && G.mode === 'play' && !race.active) {
     const gate = startRace(race);
@@ -544,6 +572,23 @@ function attack() {
     gainXp(enemy.xp);
   }
 }
+function shardBolt() {
+  if (G.mode !== 'play' || G.paused || G.driving >= 0 || G.boltCd > 0) return;
+  const threat = nearestThreat(enemies, { x: G.px, z: G.pz }, 36);
+  if (!threat) { say('Shard-bolt: no threat in range (B)'); return; }
+  G.boltCd = 0.9; G.boltT = 0.22;
+  G.boltX = threat.enemy.x; G.boltZ = threat.enemy.z;
+  G.pyaw = Math.atan2(threat.enemy.x - G.px, threat.enemy.z - G.pz);
+  const e = threat.enemy;
+  e.hp -= Math.round(bladePower(G.level) * 0.75); e.flash = 0.25; e.state = 'chase';
+  beep(1180, 0.14, 'triangle', 0.1);
+  if (e.hp <= 0 && !e.dead) {
+    e.dead = true; e.respawn = 75; G.kills++; G.gold += e.gold;
+    if (e.kind === 'warden') G.wardenDown = true;
+    say('Shard-bolt fells ' + e.name + ' — +' + e.gold + ' gold');
+    gainXp(e.xp);
+  } else say('Shard-bolt strikes ' + e.name + ' (' + Math.max(0, Math.ceil(e.hp)) + ' hp left)');
+}
 function drinkPotion() {
   if (G.mode !== 'play' || G.potions <= 0 || G.hp >= 100) return;
   G.potions--; G.hp = Math.min(100, G.hp + 45);
@@ -611,6 +656,8 @@ function update(dt) {
   }
   if (G.mode !== 'play' || G.paused) return;
   if (G.swingCd > 0) G.swingCd -= dt;
+  if (G.boltCd > 0) G.boltCd -= dt;
+  if (G.boltT > 0) G.boltT -= dt;
   if (G.swingT > 0) G.swingT -= dt;
   if (G.hurtT > 0) G.hurtT -= dt;
   if (G.hp > 0 && G.hp < 100 && !nearestThreat(enemies, { x: G.px, z: G.pz }, 26))
@@ -696,9 +743,9 @@ function environment() {
   return {
     sunDir: [az * 0.7, Math.max(elev, 0.08), 0.45],
     sunCol: [lerp(0.25, 1.05, day) * rain, lerp(0.3, 0.98, day) * rain, lerp(0.5, 0.9, day)],
-    skyCol: [lerp(0.05, 0.35, day), lerp(0.08, 0.5, day), lerp(0.18, 0.72, day)],
-    fogCol: [lerp(0.06, 0.62, day) + dusk * 0.22, lerp(0.09, 0.72, day) + dusk * 0.05, lerp(0.2, 0.85, day)],
-    fogD: (G.weather === 2 ? 0.0042 : G.weather === 1 ? 0.0028 : 0.0017) * [1.5, 1.2, 1, 0.75][G.quality],
+    skyCol: [lerp(0.05, 0.3, day), lerp(0.08, 0.58, day), lerp(0.18, 0.88, day)],
+    fogCol: [lerp(0.06, 0.45, day) + dusk * 0.34, lerp(0.09, 0.68, day) + dusk * 0.08, lerp(0.2, 0.95, day)],
+    fogD: (G.weather === 2 ? 0.0042 : G.weather === 1 ? 0.0024 : 0.00125) * [1.5, 1.2, 1, 0.75][G.quality],
     day, dusk,
   };
 }
@@ -738,7 +785,7 @@ function render() {
   for (const c of cars) car(D, c.x, groundH(c.x, c.z) + 0.12, c.z, c.yaw, c.col, c.kind);
   if (G.driving < 0)
     person(D, G.px, groundH(G.px, G.pz) + G.jumpY, G.pz, G.pyaw,
-      [0.92, 0.7, 0.54], [0.92, 0.48, 0.16], [0.18, 0.24, 0.38], G.phase,
+      [0.92, 0.7, 0.54], [0.04, 0.68, 0.62], [0.16, 0.2, 0.42], G.phase,
       !!(keys.ShiftLeft || keys.ShiftRight));
   // blade swing arc, visible for a beat after pressing F
   if (G.swingT > 0 && G.driving < 0) {
@@ -747,6 +794,14 @@ function render() {
       const a = G.pyaw - 1.1 + i * 0.55;
       D.box(G.px + Math.sin(a) * 3.1, gy + 1.7, G.pz + Math.cos(a) * 3.1,
         0.14, 1.7, 0.5, [0.85, 0.95, 1], a);
+    }
+  }
+  if (G.boltT > 0 && G.driving < 0) {   // shard-bolt tracer
+    const gy = groundH(G.px, G.pz) + 1.9, ty = groundH(G.boltX, G.boltZ) + 1.6;
+    for (let i = 1; i <= 7; i++) {
+      const t = i / 7;
+      D.box(lerp(G.px, G.boltX, t), lerp(gy, ty, t), lerp(G.pz, G.boltZ, t),
+        0.34, 0.34, 0.34, [0.45, 0.95, 1]);
     }
   }
   // enemies: hounds are quadrupeds, sentinels/warden towering figures
@@ -842,10 +897,10 @@ function drawMap(mx, my, ms, full) {
   grad.addColorStop(0, '#274d33'); grad.addColorStop(0.55, '#3d6b3a'); grad.addColorStop(1, '#5b6b52');
   ctx.fillStyle = grad; ctx.fillRect(mx, my, ms, ms);
   ctx.fillStyle = '#1d5f86'; ctx.fillRect(mx, my, ms * 0.17, ms);              // sea
-  ctx.fillStyle = '#8d9299';
+  ctx.fillStyle = '#c98d5a';
   let [ax, ay] = worldToMap(58, 18, mx, my, ms);
   ctx.fillRect(ax, ay, ms * 0.31, ms * 0.42);                                  // city
-  ctx.fillStyle = '#6f7276';
+  ctx.fillStyle = '#7a6a8a';
   [ax, ay] = worldToMap(58, 128, mx, my, ms);
   ctx.fillRect(ax, ay, ms * 0.31, ms * 0.17);                                  // port
   ctx.strokeStyle = '#e8d9a0'; ctx.lineWidth = full ? 3 : 2;
@@ -885,8 +940,8 @@ function drawHUD(env) {
     panel(W / 2 - 260, H * 0.58, 520, 172);
     text('ENTER — New Game', W / 2, H * 0.58 + 48, 24, '#fff', 'center', 800);
     text('C — Continue saved journey', W / 2, H * 0.58 + 88, 19, '#dceeff', 'center');
-    text('WASD move · E talk/drive · F blade · Q potion · T checkpoint run · M map', W / 2, H * 0.58 + 124, 15, '#bcd6ea', 'center');
-    text('6 missions · 12 shards · 10 landmarks · hounds, sentinels & the Eclipse Warden', W / 2, H * 0.58 + 146, 14, '#ffd166', 'center', 800);
+    text('WASD move · E talk/drive · F blade · B shard-bolt · Q potion · T race · M map', W / 2, H * 0.58 + 124, 15, '#bcd6ea', 'center');
+    text('8 missions · 12 shards · 10 landmarks · hounds, sentinels & the Eclipse Warden', W / 2, H * 0.58 + 146, 14, '#ffd166', 'center', 800);
     return;
   }
   if (G.hurtT > 0) {
