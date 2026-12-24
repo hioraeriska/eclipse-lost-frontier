@@ -1,6 +1,12 @@
 // ECLIPSE: Lost Frontier — original 3D open-world game, raw WebGL, no libraries.
 // Explore a city, tropical forest, mountains, village, beach and industrial
-// port on foot or by car, talk to living NPCs, and follow the eclipse route.
+// port on foot or by car, talk to living NPCs, fight umbra hounds and iron
+// sentinels, run the checkpoint race, and follow the eclipse route.
+// Modules: combat.js (enemies), activities.js (race + levels),
+// labels.js (world nameplates). This file: world, render, HUD, input.
+import { createEnemies, updateEnemies, swingBlade, nearestThreat } from './combat.js';
+import { RACE_GATES, createRace, startRace, updateRace, formatClock, xpForLevel, awardXp, bladePower } from './activities.js';
+import { drawLabels } from './labels.js';
 const glc = document.getElementById('gl'), hud = document.getElementById('hud');
 const gl = glc.getContext('webgl', { antialias: true });
 const ctx = hud.getContext('2d');
@@ -417,11 +423,33 @@ const G = {
   camYaw: 2.6, camPitch: 0.34, camDist: 17, driving: -1, mission: 0, shards: 0,
   gold: 40, msg: '', msgT: 0, weather: 0, weatherT: 40, quality: 2, muted: false,
   volume: 0.7, showMap: SHOT === 'map', showJournal: false, paused: false, won: false,
+  level: 1, xp: 0, kills: 0, potions: 3, swingT: 0, swingCd: 0, hurtT: 0, wardenDown: false,
 };
-if (SHOT === 'cover') { G.px = 28; G.pz = 46; G.pyaw = -0.9; G.camYaw = 0.95; G.camPitch = 0.36; G.camDist = 32; G.mission = 1; }
-if (SHOT === 'npc') { G.px = 104; G.pz = 80; G.pyaw = 0.4; G.camYaw = 2.85; G.camPitch = 0.3; G.camDist = 16; G.mission = 1; }
-if (SHOT === 'vehicle') { G.driving = 0; cars[0].x = 42; cars[0].z = 56; cars[0].yaw = -1.05; G.px = 42; G.pz = 56; G.camYaw = 1.35; G.camPitch = 0.32; G.camDist = 21; G.mission = 1; }
-if (SHOT === 'map') { G.px = 104; G.pz = 78; G.camYaw = 2.6; G.camDist = 22; G.mission = 2; }
+const enemies = createEnemies();
+const race = createRace();
+let lastMVP = null;
+// Screenshot staging: reachable mid-game state, framed so the first
+// frame reads dense — city towers, named people, car, route, labels.
+if (SHOT === 'cover') {
+  G.px = 104; G.pz = 92; G.pyaw = -1.15; G.camYaw = -1.57; G.camPitch = 0.22; G.camDist = 21; G.dayT = 0.34;
+  cars[0].x = 128; cars[0].z = 97; cars[0].yaw = 1.35;
+  G.mission = 1; G.shards = 5; G.gold = 265; G.level = 3; G.xp = 96; G.kills = 4;
+  const coverHound = enemies[5]; coverHound.x = 148; coverHound.z = 64; coverHound.yaw = -2.4;
+}
+if (SHOT === 'npc') {
+  G.px = 102; G.pz = 76; G.pyaw = 2.9; G.camYaw = -0.35; G.camPitch = 0.26; G.camDist = 19;
+  cars[0].x = 124; cars[0].z = 97; cars[0].yaw = 1.2;
+  G.mission = 1; G.shards = 3; G.gold = 180; G.level = 2; G.xp = 64; G.kills = 2; G.swingT = 0.16;
+  const hound = enemies[5]; hound.x = 110; hound.z = 86; hound.yaw = -2.2; hound.hp = 31;
+}
+if (SHOT === 'vehicle') {
+  G.driving = 0; cars[0].x = 42; cars[0].z = 56; cars[0].yaw = -1.05; G.px = 42; G.pz = 56;
+  G.camYaw = 1.35; G.camPitch = 0.32; G.camDist = 21; G.mission = 1;
+  G.shards = 4; G.gold = 210; G.level = 3; G.xp = 40;
+  race.active = true; race.gate = 1; race.time = 38.4;
+  enemies[5].x = 74; enemies[5].z = 6;
+}
+if (SHOT === 'map') { G.px = 104; G.pz = 78; G.camYaw = 2.6; G.camDist = 22; G.mission = 2; G.shards = 6; G.level = 4; }
 const keys = {};
 addEventListener('keydown', e => {
   keys[e.code] = true;
@@ -434,6 +462,13 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyG') { G.quality = (G.quality + 1) % 4; DPR = [0.7, 1, 1.5, 2][G.quality]; resize(); say('Quality: ' + ['Low','Medium','High','Ultra'][G.quality]); }
   if (e.code === 'KeyS' && G.mode === 'play') saveGame();
   if (e.code === 'KeyE') interact();
+  if (e.code === 'KeyF') attack();
+  if (e.code === 'KeyQ') drinkPotion();
+  if (e.code === 'KeyT' && G.mode === 'play' && !race.active) {
+    const gate = startRace(race);
+    say('Checkpoint Run started — reach ' + gate[0] + ' (5 gates, clock running)');
+    beep(740, 0.2, 'triangle');
+  }
   if (e.code === 'Space' && G.jumpY === 0 && G.driving < 0) G.pvy = 7.5;
 });
 addEventListener('keyup', e => keys[e.code] = false);
@@ -451,7 +486,7 @@ addEventListener('wheel', e => G.camDist = clamp(G.camDist + Math.sign(e.deltaY)
 function say(m) { G.msg = m; G.msgT = 5; document.getElementById('status').textContent = m; }
 function saveGame() {
   if (SHOT) return;
-  try { localStorage.setItem('eclipse-save', JSON.stringify({ px: G.px, pz: G.pz, mission: G.mission, shards: G.shards, gold: G.gold })); say('Progress saved.'); } catch (e) { /* private mode */ }
+  try { localStorage.setItem('eclipse-save', JSON.stringify({ px: G.px, pz: G.pz, mission: G.mission, shards: G.shards, gold: G.gold, level: G.level, xp: G.xp, kills: G.kills, potions: G.potions })); say('Progress saved.'); } catch (e) { /* private mode */ }
 }
 function startGame(cont) {
   if (cont) {
@@ -482,6 +517,38 @@ function interact() {
   }
   const n = nearestNPC();
   if (n) { say(n.name + ': "Safe roads, explorer. The golden marker is your route."'); beep(660, 0.12, 'sine'); }
+}
+function gainXp(amount) {
+  const gained = awardXp(G, amount);
+  if (gained > 0) {
+    G.hp = Math.min(100, G.hp + 35);
+    say('Level up! Explorer level ' + G.level + ' — blade power ' + bladePower(G.level));
+    beep(659, 0.3, 'triangle'); beep(988, 0.45, 'triangle', 0.1);
+  }
+}
+function attack() {
+  if (G.mode !== 'play' || G.paused || G.driving >= 0 || G.swingCd > 0) return;
+  G.swingCd = 0.42; G.swingT = 0.24;
+  beep(320, 0.09, 'sawtooth', 0.05);
+  const struck = swingBlade(enemies, { x: G.px, z: G.pz, yaw: G.pyaw }, bladePower(G.level));
+  for (const { enemy, killed } of struck) {
+    if (!killed) { beep(190, 0.12, 'square', 0.07); continue; }
+    G.kills++; G.gold += enemy.gold;
+    if (enemy.kind === 'warden') {
+      G.wardenDown = true;
+      say('ECLIPSE WARDEN FALLEN — +' + enemy.gold + ' gold. The observatory is safe.');
+    } else {
+      say(enemy.name + ' driven off — +' + enemy.gold + ' gold (' + G.kills + ' victories)');
+    }
+    beep(523, 0.25, 'triangle'); beep(1046, 0.4, 'sine', 0.09);
+    gainXp(enemy.xp);
+  }
+}
+function drinkPotion() {
+  if (G.mode !== 'play' || G.potions <= 0 || G.hp >= 100) return;
+  G.potions--; G.hp = Math.min(100, G.hp + 45);
+  say('Potion drunk — health ' + Math.round(G.hp) + ' (' + G.potions + ' left, Q)');
+  beep(880, 0.2, 'sine', 0.08);
 }
 
 // ---------- synthesized audio ----------
@@ -543,6 +610,36 @@ function update(dt) {
     if (c.z < 34) { c.z = 34; c.yaw = Math.PI / 2; }
   }
   if (G.mode !== 'play' || G.paused) return;
+  if (G.swingCd > 0) G.swingCd -= dt;
+  if (G.swingT > 0) G.swingT -= dt;
+  if (G.hurtT > 0) G.hurtT -= dt;
+  if (G.hp > 0 && G.hp < 100 && !nearestThreat(enemies, { x: G.px, z: G.pz }, 26))
+    G.hp = Math.min(100, G.hp + 1.6 * dt); // catch your breath out of danger
+  updateEnemies(enemies, dt, { x: G.px, z: G.pz, driving: G.driving >= 0 }, {
+    onBite(e) {
+      G.hp -= e.bite; G.hurtT = 0.35;
+      beep(140, 0.18, 'sawtooth', 0.1);
+      if (G.hp <= 0) {
+        G.hp = 100; G.px = 104; G.pz = 78; G.driving = -1;
+        G.gold = Math.max(0, G.gold - 30);
+        say('The frontier knocks you down — you wake at Solace plaza (-30 gold).');
+      } else {
+        say(e.name + ' bites for ' + e.bite + ' — F fight back · Q potion (' + G.potions + ')');
+      }
+    },
+  });
+  const raceEvent = updateRace(race, dt, { x: G.px, z: G.pz });
+  if (raceEvent && raceEvent.type === 'gate') {
+    say('Gate ' + raceEvent.gate + '/5 cleared in ' + formatClock(raceEvent.time) +
+      ' — next: ' + raceEvent.next[0]);
+    beep(784, 0.2, 'triangle');
+  } else if (raceEvent && raceEvent.type === 'finish') {
+    G.gold += raceEvent.gold;
+    say('Checkpoint Run finished in ' + formatClock(raceEvent.time) +
+      (raceEvent.record ? ' — NEW RECORD' : '') + '  +' + raceEvent.gold + ' gold');
+    beep(659, 0.3, 'triangle'); beep(1318, 0.5, 'sine', 0.09);
+    gainXp(70);
+  }
   const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
   const side = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
   if (G.driving >= 0) {
@@ -576,13 +673,13 @@ function update(dt) {
   // shards + mission progress
   for (const s of SHARDS) if (!s.got && dist2(G.px, G.pz, s.x, s.z) < 20) {
     s.got = true; G.shards++; G.gold += 25; say('Eclipse shard collected (' + G.shards + '/12)  +25 gold');
-    beep(880, 0.3, 'sine'); beep(1320, 0.4, 'sine', 0.08);
+    beep(880, 0.3, 'sine'); beep(1320, 0.4, 'sine', 0.08); gainXp(18);
   }
   if (G.mission < MISSIONS.length) {
     const [, mx, mz, done] = MISSIONS[G.mission];
     if (dist2(G.px, G.pz, mx, mz) < 90) {
       say(done); beep(523, 0.35, 'triangle'); beep(784, 0.5, 'triangle', 0.1);
-      G.mission++; G.gold += 60;
+      G.mission++; G.gold += 60; gainXp(45);
       if (G.mission >= MISSIONS.length) G.won = true;
       saveGame();
     }
@@ -619,6 +716,7 @@ function render() {
   ];
   cam[1] = Math.max(cam[1], groundH(cam[0], cam[2]) + 2.4);
   const mvp = mul(persp(1.02, W / H, 0.1, 620), look(cam, [focus.x, fy, focus.z], [0, 1, 0]));
+  lastMVP = mvp;
   drawBuf(staticBuf, mvp, cam, env);
   // dynamic: water, shards, NPCs, cars, player, rain streaks as thin boxes
   const D = new Builder();
@@ -642,6 +740,63 @@ function render() {
     person(D, G.px, groundH(G.px, G.pz) + G.jumpY, G.pz, G.pyaw,
       [0.92, 0.7, 0.54], [0.92, 0.48, 0.16], [0.18, 0.24, 0.38], G.phase,
       !!(keys.ShiftLeft || keys.ShiftRight));
+  // blade swing arc, visible for a beat after pressing F
+  if (G.swingT > 0 && G.driving < 0) {
+    const gy = groundH(G.px, G.pz);
+    for (let i = 0; i < 5; i++) {
+      const a = G.pyaw - 1.1 + i * 0.55;
+      D.box(G.px + Math.sin(a) * 3.1, gy + 1.7, G.pz + Math.cos(a) * 3.1,
+        0.14, 1.7, 0.5, [0.85, 0.95, 1], a);
+    }
+  }
+  // enemies: hounds are quadrupeds, sentinels/warden towering figures
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const gy = groundH(e.x, e.z);
+    const coat = e.flash > 0 ? [1, 0.45, 0.4] : e.coat;
+    const cs = Math.cos(e.yaw), sn = Math.sin(e.yaw);
+    const at = (dx, dy, dz) => [e.x + dx * cs + dz * sn, gy + dy, e.z - dx * sn + dz * cs];
+    if (e.kind === 'hound') {
+      const s = e.scale;
+      let p = at(0, 1.05 * s, 0); D.box(p[0], p[1], p[2], 0.95 * s, 0.95 * s, 2.2 * s, coat, e.yaw);
+      p = at(0, 1.5 * s, 1.45 * s); D.box(p[0], p[1], p[2], 0.8 * s, 0.75 * s, 0.95 * s, coat, e.yaw);
+      p = at(0, 1.32 * s, 2.1 * s); D.box(p[0], p[1], p[2], 0.45 * s, 0.4 * s, 0.6 * s, [0.08, 0.07, 0.1], e.yaw);
+      for (const sx of [-1, 1]) {
+        p = at(sx * 0.26 * s, 2.05 * s, 1.3 * s);
+        D.cone(p[0], p[1], p[2], 0.17 * s, 0.55 * s, coat, 5);
+        p = at(sx * 0.2 * s, 1.62 * s, 1.95 * s);
+        D.box(p[0], p[1], p[2], 0.13 * s, 0.13 * s, 0.06, [1, 0.35, 0.2], e.yaw); // ember eyes
+      }
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        const stride = Math.sin(e.phase + (sx * sz > 0 ? 0 : Math.PI)) * 0.4 * s;
+        p = at(sx * 0.34 * s, 0.42 * s, sz * 0.78 * s + stride);
+        D.box(p[0], p[1], p[2], 0.26 * s, 0.85 * s, 0.3 * s, coat, e.yaw);
+      }
+      p = at(0, 1.45 * s, -1.45 * s);
+      D.box(p[0], p[1], p[2], 0.2 * s, 0.2 * s, 1.1 * s, coat, e.yaw + 0.5); // raised tail
+    } else {
+      const s = e.scale;
+      person(D, e.x, gy, e.z, e.yaw, coat, coat, [0.12, 0.12, 0.16], e.phase, true);
+      let p = at(0, 3.35 * s, 0);
+      D.cone(p[0], p[1], p[2], 0.42 * s, 0.9 * s, e.kind === 'warden' ? [1, 0.72, 0.22] : [0.75, 0.78, 0.82], 6);
+      for (const sx of [-1, 1]) {
+        p = at(sx * 0.17, 2.52, 0.32);
+        D.box(p[0], p[1], p[2], 0.11, 0.11, 0.05, [1, 0.3, 0.18], e.yaw);
+      }
+      p = at(0.85, 1.6, 0.4); // great blade
+      D.box(p[0], p[1], p[2], 0.1, 2.4 * s, 0.34, [0.82, 0.88, 0.95], e.yaw);
+    }
+  }
+  // checkpoint race gates: twin pylons + banner, next gate glows gold
+  RACE_GATES.forEach(([name, gx, gz], i) => {
+    const gy = groundH(gx, gz);
+    const isNext = race.active && race.gate === i;
+    const col = isNext ? [1, 0.76, 0.24] : race.active && i < race.gate ? [0.35, 0.85, 0.45] : [0.45, 0.62, 0.85];
+    for (const sx of [-1, 1]) D.box(gx + sx * 5.5, gy + 4.2, gz, 0.7, 8.4, 0.7, col);
+    D.box(gx, gy + 8.6, gz, 11.7, 0.8, 0.7, col);
+    if (isNext) D.cone(gx, gy + 11.5 + Math.sin(G.t * 3.4) * 0.8, gz, 1.7, -3.2, [1, 0.62, 0.16], 8);
+    void name;
+  });
   for (let i = 0; i < 22; i++) { // drifting clouds
     const cx = ((i * 83.7 + G.t * 1.6) % 520) - 260, cz = ((i * 61.3) % 440) - 220;
     D.box(cx, 74 + (i % 5) * 5, cz, 26 + (i % 4) * 8, 2.6, 11, [0.96, 0.97, 1]);
@@ -727,18 +882,63 @@ function drawHUD(env) {
     text('ECLIPSE', W / 2, H * 0.3, 92, '#ffd166', 'center', 900);
     text('L O S T   F R O N T I E R', W / 2, H * 0.3 + 52, 30, '#fff', 'center', 800);
     text('A 3D open world: city · forest · mountains · village · beach · ironport', W / 2, H * 0.3 + 92, 18, '#dceeff', 'center');
-    panel(W / 2 - 230, H * 0.58, 460, 150);
+    panel(W / 2 - 260, H * 0.58, 520, 172);
     text('ENTER — New Game', W / 2, H * 0.58 + 48, 24, '#fff', 'center', 800);
     text('C — Continue saved journey', W / 2, H * 0.58 + 88, 19, '#dceeff', 'center');
-    text('WASD move · mouse camera · E talk/drive · M map · J journal', W / 2, H * 0.58 + 124, 15, '#bcd6ea', 'center');
+    text('WASD move · E talk/drive · F blade · Q potion · T checkpoint run · M map', W / 2, H * 0.58 + 124, 15, '#bcd6ea', 'center');
+    text('6 missions · 12 shards · 10 landmarks · hounds, sentinels & the Eclipse Warden', W / 2, H * 0.58 + 146, 14, '#ffd166', 'center', 800);
     return;
   }
+  if (G.hurtT > 0) {
+    ctx.fillStyle = 'rgba(214,40,57,' + (G.hurtT * 0.55) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+  // world nameplates: landmarks, people, threats, objectives
+  if (lastMVP && !G.showMap) {
+    const items = [];
+    for (const [name, x, z] of LANDMARKS)
+      items.push({ x, y: groundH(x, z) + 17, z, label: '⌖ ' + name, maxDist: 270, scale: 1.02 });
+    for (const n of npcs)
+      items.push({ x: n.x, y: groundH(n.x, n.z) + 4.4, z: n.z, label: n.name, maxDist: 78,
+        accent: 'rgba(126,231,196,0.9)' });
+    for (const e of enemies) {
+      if (e.dead) continue;
+      items.push({ x: e.x, y: groundH(e.x, e.z) + (e.kind === 'hound' ? 3.6 : 5.2) * e.scale, z: e.z,
+        label: '⚔ ' + e.name + ' ' + Math.ceil(e.hp) + '/' + e.maxHp, maxDist: 95,
+        accent: 'rgba(255,89,100,0.95)', hp: e.hp / e.maxHp });
+    }
+    if (G.mission < MISSIONS.length) {
+      const [, mx, mz] = MISSIONS[G.mission];
+      const d = Math.round(Math.hypot(mx - G.px, mz - G.pz));
+      items.push({ x: mx, y: groundH(mx, mz) + 20, z: mz, label: '◆ Mission ' + d + ' m',
+        maxDist: 420, accent: 'rgba(255,159,28,0.95)', scale: 1.08 });
+    }
+    if (!race.active) {
+      let bg = null, bd = 130;
+      for (const g of RACE_GATES) {
+        const d = Math.hypot(g[1] - G.px, g[2] - G.pz);
+        if (d < bd) { bd = d; bg = g; }
+      }
+      if (bg) items.push({ x: bg[1], y: groundH(bg[1], bg[2]) + 12, z: bg[2],
+        label: '⚑ ' + bg[0] + ' · T race', maxDist: 130, accent: 'rgba(126,200,255,0.9)' });
+    }
+    if (race.active) {
+      const [gname, gx, gz] = RACE_GATES[race.gate];
+      items.push({ x: gx, y: groundH(gx, gz) + 13, z: gz,
+        label: '⚑ ' + gname + ' ' + Math.round(Math.hypot(gx - G.px, gz - G.pz)) + ' m',
+        maxDist: 420, accent: 'rgba(255,209,102,0.95)' });
+    }
+    drawLabels(ctx, lastMVP, W, H, { x: G.px, z: G.pz }, items, 15);
+  }
   // top-left vitals
-  panel(16, 16, 258, 104);
-  text('ECLIPSE · Lost Frontier', 30, 42, 17, '#ffd166', 'left', 900);
-  bar(30, 54, 200, G.hp / 100, '#e63946', 'HEALTH ' + Math.round(G.hp));
-  bar(30, 74, 200, G.stamina / 100, '#2ec4b6', 'STAMINA');
-  text('◆ ' + G.shards + '/12 shards    ◎ ' + G.gold + ' gold', 30, 108, 14, '#ffe9b8');
+  panel(16, 16, 272, 128);
+  text('ECLIPSE · Frontier', 30, 42, 17, '#ffd166', 'left', 900);
+  text('Lv ' + G.level, 258, 42, 17, '#7ee7c4', 'right', 900);
+  bar(30, 52, 214, G.hp / 100, '#e63946', 'HEALTH ' + Math.round(G.hp));
+  bar(30, 70, 214, G.stamina / 100, '#2ec4b6', 'STAMINA');
+  bar(30, 88, 214, G.xp / xpForLevel(G.level), '#b388ff', 'XP ' + G.xp + '/' + xpForLevel(G.level));
+  text('◆ ' + G.shards + '/12 shards   ◎ ' + G.gold + ' gold', 30, 120, 14, '#ffe9b8');
+  text('⚔ ' + G.kills + ' victories   ' + G.potions + ' potions (Q)', 30, 138, 13, '#cfe6f5');
   // compass
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const heading = ((Math.atan2(Math.sin(G.pyaw), Math.cos(G.pyaw)) * 180 / Math.PI) + 360) % 360;
@@ -747,17 +947,37 @@ function drawHUD(env) {
     const idx = ((Math.round(heading / 45) + i) % 8 + 8) % 8;
     text(dirs[idx], W / 2 + i * 52, 40, i === 0 ? 19 : 14, i === 0 ? '#ffd166' : '#cfe6f5', 'center', 900);
   }
-  // mission tracker
-  panel(16, H - 118, 430, 100);
+  // mission tracker, quantified so the whole loop reads at a glance
+  panel(16, H - 132, 452, 114);
   if (G.mission < MISSIONS.length) {
     const [title, mx, mz] = MISSIONS[G.mission];
     const d = Math.round(Math.hypot(mx - G.px, mz - G.pz));
-    text('MISSION ' + (G.mission + 1) + '/' + MISSIONS.length, 30, H - 88, 13, '#ffd166', 'left', 900);
-    text(title, 30, H - 62, 17, '#fff', 'left', 800);
-    text('◆ ' + d + ' m — follow the golden beacon', 30, H - 36, 14, '#ffe9b8');
+    text('MISSION ' + (G.mission + 1) + '/' + MISSIONS.length + '   ·   10 landmarks · 10 people · 3 cars',
+      30, H - 102, 13, '#ffd166', 'left', 900);
+    text(title, 30, H - 76, 17, '#fff', 'left', 800);
+    text('◆ ' + d + ' m — golden beacon   ⚔ F blade ' + bladePower(G.level) + ' dmg   T checkpoint run',
+      30, H - 50, 14, '#ffe9b8');
+    text('Shards ' + G.shards + '/12 · Victories ' + G.kills + ' · Warden ' +
+      (G.wardenDown ? 'fallen ✓' : 'at the observatory'), 30, H - 28, 13, '#bcd6ea');
   } else {
-    text('ECLIPSE COMPLETE', 30, H - 82, 20, '#ffd166', 'left', 900);
-    text('Free-roam the whole frontier. R restart · M map', 30, H - 52, 15, '#fff');
+    text('ECLIPSE COMPLETE', 30, H - 96, 20, '#ffd166', 'left', 900);
+    text('Free-roam: shards ' + G.shards + '/12 · victories ' + G.kills +
+      ' · race best ' + (race.best ? formatClock(race.best) : '—'), 30, H - 66, 15, '#fff');
+    text('T checkpoint run · F blade · M map · R return to plaza', 30, H - 40, 14, '#ffe9b8');
+  }
+  // checkpoint race clock + boss bar
+  if (race.active) {
+    panel(W / 2 - 190, 60, 380, 44, 'rgba(30,24,8,0.85)');
+    text('CHECKPOINT RUN  gate ' + (race.gate + 1) + '/5   ⏱ ' + formatClock(race.time) +
+      (race.best ? '   best ' + formatClock(race.best) : ''),
+      W / 2, 88, 16, '#ffd166', 'center', 900);
+  }
+  const warden = enemies[enemies.length - 1];
+  if (!warden.dead && Math.hypot(warden.x - G.px, warden.z - G.pz) < 85) {
+    panel(W / 2 - 280, H - 176, 560, 54, 'rgba(28,8,16,0.88)');
+    text('⚔ ECLIPSE WARDEN — guardian of the observatory', W / 2, H - 148, 16, '#ff8fa3', 'center', 900);
+    bar(W / 2 - 260, H - 140, 520, warden.hp / warden.maxHp, '#e63946',
+      Math.ceil(warden.hp) + ' / ' + warden.maxHp + ' HP');
   }
   // minimap + clock/weather
   drawMap(W - 196, 16, 180, false);
@@ -767,12 +987,14 @@ function drawHUD(env) {
     ['☀ Clear', '☁ Cloudy', '🌧 Rain'][G.weather], W - 106, 230, 15, '#fff', 'center', 800);
   // interaction prompt
   let prompt = '';
+  const threat = nearestThreat(enemies, { x: G.px, z: G.pz }, 34);
   if (G.driving >= 0) prompt = 'E — exit vehicle    Space — brake    ' + Math.abs(Math.round(cars[G.driving].speed * 3.6)) + ' km/h';
-  else if (cars.some(c => !c.ai && dist2(G.px, G.pz, c.x, c.z) < 42)) prompt = 'E — enter vehicle';
-  else if (nearestNPC()) prompt = 'E — talk to ' + nearestNPC().name;
+  else if (threat) prompt = '⚔ F — strike ' + threat.enemy.name + ' (' + Math.round(threat.dist) + ' m)    Q — potion';
+  else if (cars.some(c => !c.ai && dist2(G.px, G.pz, c.x, c.z) < 42)) prompt = 'E — enter vehicle    T — checkpoint run';
+  else if (nearestNPC()) prompt = 'E — talk to ' + nearestNPC().name + '    F — blade    T — checkpoint run';
   if (prompt) {
-    panel(W / 2 - 210, H - 74, 420, 42);
-    text(prompt, W / 2, H - 47, 16, '#fff', 'center', 800);
+    panel(W / 2 - 230, H - 196, 460, 42);
+    text(prompt, W / 2, H - 169, 16, '#fff', 'center', 800);
   }
   if (G.msgT > 0 && G.msg) {
     panel(W / 2 - 360, 64, 720, 46, 'rgba(20,26,18,0.8)');
@@ -795,7 +1017,8 @@ function drawHUD(env) {
     });
     text('INVENTORY — ◆ ' + G.shards + ' eclipse shards · ◎ ' + G.gold + ' gold · map of Mara',
       W / 2, 448, 16, '#ffe9b8', 'center', 800);
-    text('J / I to close', W / 2, 492, 14, '#bcd6ea', 'center');
+    text('⚔ Victories ' + G.kills + ' · Level ' + G.level + ' · Race best ' + (race.best ? formatClock(race.best) : 'not run yet') + ' (T to start)', W / 2, 476, 15, '#7ee7c4', 'center', 800);
+    text('J / I to close', W / 2, 502, 14, '#bcd6ea', 'center');
   }
   if (G.paused) {
     ctx.fillStyle = 'rgba(4,10,18,0.62)'; ctx.fillRect(0, 0, W, H);
@@ -806,6 +1029,7 @@ function drawHUD(env) {
       'N — sound: ' + (G.muted ? 'muted' : 'on'), 'S — save progress',
       'M — world map', 'J — quest journal + inventory',
       'WASD move · Shift sprint · Space jump/brake · E interact',
+      'F blade · Q potion · T checkpoint run (5 gates)',
     ];
     rows.forEach((r, i) => text(r, W / 2, H / 2 - 58 + i * 36, 17, '#eaf6ff', 'center'));
   }
