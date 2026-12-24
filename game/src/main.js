@@ -4,7 +4,9 @@
 // sentinels, run the checkpoint race, and follow the eclipse route.
 // Modules: combat.js (enemies), activities.js (race + levels),
 // labels.js (world nameplates), props.js (city dressing), districts.js
-// (industrial/tunnel/traffic/fuel/waterfall/wildlife + material ids).
+// (industrial/tunnel/traffic/fuel/waterfall/wildlife + material ids),
+// slice.js (vertical-slice density, region identity, viewpoints,
+// frontier relics, Low-Ultra quality profiles).
 // banners, planter trees, signs). This file: world, render, HUD, input.
 import { createEnemies, updateEnemies, swingBlade, nearestThreat } from './combat.js';
 import { RACE_GATES, createRace, startRace, updateRace, formatClock, xpForLevel, awardXp, bladePower } from './activities.js';
@@ -12,6 +14,8 @@ import { drawLabels } from './labels.js';
 import { buildDressing } from './props.js';
 import { MAT, buildDistricts, drawTraffic, drawWaterfall, drawPuddles,
   createWildlife, updateWildlife, drawWildlife } from './districts.js';
+import { REGIONS, QUALITY, buildSlice, drawSliceDynamic,
+  createExploration, updateExploration } from './slice.js';
 const glc = document.getElementById('gl'), hud = document.getElementById('hud');
 const gl = glc.getContext('webgl', { antialias: true });
 const ctx = hud.getContext('2d');
@@ -338,6 +342,7 @@ for (let i = 0; i < 26; i++) { // street lamps
 S.mat = MAT.GENERIC;
 buildDressing(S, groundH, solid);
 buildDistricts(S, groundH, solid, rr);
+buildSlice(S, groundH, solid);   // vertical-slice density + region identity
 // collectible eclipse shards (static glow cones; collected state hides via HUD count only)
 const SHARDS = [];
 for (let i = 0; i < 12; i++) {
@@ -403,7 +408,12 @@ void main(){
   if(matId==2||matId==3||matId==5||matId==10) ao=mix(0.7,1.0,clamp(vW.y/5.5,0.0,1.0));
   float specPow=mix(90.0,7.0,rough);
   float spec=pow(max(dot(reflect(-L,N),V),0.0),specPow)*specAmt;
-  vec3 col=base*(0.52+0.72*dif)*sunCol*ao + base*skyCol*0.34*ao + spec*sunCol;
+  // hemisphere ambient (sky above, warm ground bounce below) plus a
+  // fresnel rim so silhouettes separate from the background at dusk.
+  vec3 hemi=mix(vec3(0.32,0.26,0.2),skyCol*0.62,N.y*0.5+0.5);
+  float rim=pow(1.0-max(dot(N,V),0.0),3.0)*(0.1+0.3*dif);
+  vec3 col=base*(0.5+0.74*dif)*sunCol*ao + base*hemi*ao + spec*sunCol
+    + skyCol*rim*0.55;
   col+=base*emis;
   float lum=dot(col,vec3(0.299,0.587,0.114));
   col=mix(vec3(lum),col,1.16)*vec3(1.04,1.0,0.96);
@@ -464,7 +474,7 @@ function uploadTo(buf, builder) {
 function uploadDyn(builder) { uploadTo(dynBuf, builder); }
 
 // ---------- actors ----------
-function person(b, x, y, z, yaw, skin, shirt, pants, phase, run, scaleY = 1) {
+function person(b, x, y, z, yaw, skin, shirt, pants, phase, run, scaleY = 1, style = 0) {
   const sw = Math.sin(phase) * (run ? 0.75 : 0.45);
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
   const at = (dx, dy, dz) => [x + dx * cs + dz * sn, y + dy * scaleY, z - dx * sn + dz * cs];
@@ -489,14 +499,44 @@ function person(b, x, y, z, yaw, skin, shirt, pants, phase, run, scaleY = 1) {
     b.mat = MAT.SKIN;
     b.box(p[0], p[1], p[2], 0.26, 0.3, 0.28, skin, yaw);
   }
-  // head, hair cap, eyes
+  // head, hair cap, eyes, nose, scarf
   b.mat = MAT.SKIN;
   p = at(0, 2.42, 0); b.box(p[0], p[1], p[2], 0.62, 0.68, 0.6, skin, yaw);
+  p = at(0, 2.36, 0.34); b.box(p[0], p[1], p[2], 0.14, 0.2, 0.1, skin, yaw);
   b.mat = MAT.CLOTH;
-  p = at(0, 2.82, -0.03); b.box(p[0], p[1], p[2], 0.68, 0.22, 0.66, [0.16, 0.11, 0.08], yaw);
+  const hairCols = [[0.16, 0.11, 0.08], [0.42, 0.26, 0.14], [0.75, 0.62, 0.4],
+    [0.2, 0.2, 0.24], [0.62, 0.3, 0.16]];
+  p = at(0, 2.82, -0.03);
+  b.box(p[0], p[1], p[2], 0.68, 0.22, 0.66, hairCols[style % hairCols.length], yaw);
+  p = at(0, 2.58, -0.32);
+  b.box(p[0], p[1], p[2], 0.64, 0.5, 0.1, hairCols[style % hairCols.length], yaw);
+  if (style % 3 === 0) {          // brimmed frontier hat
+    p = at(0, 2.94, 0);
+    b.box(p[0], p[1], p[2], 1.05, 0.09, 1.05, [0.55, 0.4, 0.24], yaw);
+    p = at(0, 3.12, 0);
+    b.box(p[0], p[1], p[2], 0.62, 0.3, 0.62, [0.62, 0.46, 0.28], yaw);
+  } else if (style % 3 === 1) {   // cap with peak
+    p = at(0, 2.9, 0.08);
+    b.box(p[0], p[1], p[2], 0.7, 0.16, 0.72, shirt, yaw);
+    p = at(0, 2.84, 0.52);
+    b.box(p[0], p[1], p[2], 0.56, 0.07, 0.34, shirt, yaw);
+  }
+  p = at(0, 2.04, 0);             // scarf ring in a contrasting tone
+  b.box(p[0], p[1], p[2], 0.72, 0.2, 0.6,
+    [shirt[2], shirt[0], shirt[1]], yaw);
   for (const s of [-1, 1]) {
     p = at(s * 0.16, 2.48, 0.31);
     b.box(p[0], p[1], p[2], 0.09, 0.11, 0.04, [0.08, 0.08, 0.1], yaw);
+  }
+  if (style === 99) {             // the explorer: backpack + blade sheath
+    b.mat = MAT.CLOTH;
+    p = at(0, 1.62, -0.42);
+    b.box(p[0], p[1], p[2], 0.72, 0.95, 0.34, [0.72, 0.42, 0.18], yaw);
+    p = at(0, 2.02, -0.44);
+    b.box(p[0], p[1], p[2], 0.6, 0.3, 0.3, [0.16, 0.55, 0.52], yaw);
+    b.mat = MAT.METAL;
+    p = at(0.34, 1.85, -0.5);
+    b.box(p[0], p[1], p[2], 0.1, 1.15, 0.22, [0.82, 0.88, 0.95], yaw + 0.35);
   }
   void sw;
 }
@@ -556,6 +596,25 @@ function car(b, x, y, z, yaw, col, kind = 0) {
     p = at(sx * Wd * 0.34, 0.88, -L / 2 - 0.04);
     b.box(p[0], p[1], p[2], 0.5, 0.26, 0.1, [0.9, 0.16, 0.14], yaw);
   }
+  // trim: bumpers, grille, mirrors, door seams, exhaust, roof rails
+  b.mat = MAT.METAL;
+  p = at(0, 0.42, L / 2 + 0.12); b.box(p[0], p[1], p[2], Wd * 1.02, 0.42, 0.28, [0.16, 0.17, 0.2], yaw);
+  p = at(0, 0.42, -L / 2 - 0.12); b.box(p[0], p[1], p[2], Wd * 1.02, 0.42, 0.28, [0.16, 0.17, 0.2], yaw);
+  p = at(0, 0.72, L / 2 + 0.05); b.box(p[0], p[1], p[2], Wd * 0.44, 0.34, 0.1, [0.1, 0.11, 0.14], yaw);
+  for (const sx of [-1, 1]) {
+    p = at(sx * (Wd / 2 + 0.22), 1.52, kind === 2 ? 2.6 : 0.85);
+    b.box(p[0], p[1], p[2], 0.16, 0.34, 0.5, col, yaw);            // mirror
+    p = at(sx * (Wd / 2 + 0.03), 0.95, 0.2);
+    b.box(p[0], p[1], p[2], 0.06, 0.72, 0.1, [0.1, 0.1, 0.13], yaw); // door seam
+    p = at(sx * (Wd / 2 + 0.03), 1.18, -0.35);
+    b.box(p[0], p[1], p[2], 0.06, 0.1, 0.5, [0.75, 0.78, 0.82], yaw); // handle
+    if (kind === 1) {
+      p = at(sx * Wd * 0.34, 1.98, -0.25);
+      b.box(p[0], p[1], p[2], 0.12, 0.12, L * 0.42, [0.2, 0.22, 0.26], yaw); // roof rail
+    }
+  }
+  p = at(Wd * 0.32, 0.3, -L / 2 - 0.3);
+  b.cyl(p[0], p[1] - 0.13, p[2], 0.13, 0.26, [0.65, 0.68, 0.72], 7); // exhaust
   b.mat = MAT.GENERIC;
 }
 
@@ -607,7 +666,7 @@ const npcs = NPC_DEFS.map(([name, x, z, shirt, role, lines], i) => ({
   role, lines, talkIdx: 0, met: false,
   work: [x + rr(-14, 14), z + rr(-14, 14)],
   social: x > 55 && z > 20 ? [118 + rr(-16, 16), 92 + rr(-9, 9)] : [x + rr(-10, 10), z + rr(-10, 10)],
-  skin: [[0.92,0.72,0.56],[0.72,0.5,0.36],[0.55,0.38,0.27]][i % 3], wait: rr(0, 4),
+  skin: [[0.92,0.72,0.56],[0.72,0.5,0.36],[0.55,0.38,0.27]][i % 3], wait: rr(0, 4), style: i,
 }));
 const wildlife = createWildlife();
 const cars = [
@@ -641,6 +700,7 @@ const G = {
 };
 const enemies = createEnemies();
 const race = createRace();
+const exploration = createExploration();   // viewpoints + frontier relics
 let lastMVP = null;
 // Screenshot staging: reachable mid-game state, framed so the first
 // frame reads dense — city towers, named people, car, route, labels.
@@ -649,6 +709,8 @@ if (SHOT === 'cover') {
   cars[0].x = 111; cars[0].z = 84.8; cars[0].yaw = 1.5;
   cars[1].x = 136; cars[1].z = 88.5; cars[1].yaw = -1.62;
   G.mission = 1; G.shards = 5; G.gold = 265; G.level = 3; G.xp = 96; G.kills = 4;
+  exploration.relics.slice(0, 4).forEach(r => r.got = true);
+  exploration.viewpoints.slice(0, 3).forEach(v => v.seen = true);
   npcs[0].x = 105; npcs[0].z = 88.3; npcs[0].yaw = -1.2;      // Mara
   npcs[6].x = 105.5; npcs[6].z = 96.3; npcs[6].yaw = 2.6;       // Dario
   npcs[9].x = 109; npcs[9].z = 92.8; npcs[9].yaw = -2.2;      // Lina
@@ -659,6 +721,8 @@ if (SHOT === 'npc') {
   G.px = 104; G.pz = 85; G.pyaw = 1.1; G.camYaw = -1.15; G.camPitch = 0.3; G.camDist = 17; G.hp = 64;
   cars[0].x = 124; cars[0].z = 97; cars[0].yaw = 1.2;
   G.mission = 1; G.shards = 3; G.gold = 180; G.level = 2; G.xp = 64; G.kills = 2; G.swingT = 0.16;
+  exploration.relics.slice(2, 4).forEach(r => r.got = true);
+  exploration.viewpoints.slice(0, 1).forEach(v => v.seen = true);
   G.boltT = 0.22; G.boltX = 111; G.boltZ = 88.5; G.dayT = 0.4;
   const hound = enemies[5]; hound.x = 111; hound.z = 88.5; hound.yaw = -2.2; hound.hp = 31;
   npcs[0].x = 107.5; npcs[0].z = 82.5; npcs[0].yaw = -0.7;   // Mara in frame
@@ -669,16 +733,24 @@ if (SHOT === 'vehicle') {
   G.driving = 0; cars[0].x = 42; cars[0].z = 56; cars[0].yaw = -1.05; G.px = 42; G.pz = 56;
   G.camYaw = 1.35; G.camPitch = 0.32; G.camDist = 21; G.mission = 1;
   G.shards = 4; G.gold = 210; G.level = 3; G.xp = 40;
+  exploration.relics.slice(0, 3).forEach(r => r.got = true);
+  exploration.viewpoints.slice(0, 2).forEach(v => v.seen = true);
   race.active = true; race.gate = 1; race.time = 38.4;
   G.weather = 2; G.wetness = 0.85;   // wet reflective asphalt + puddles
   enemies[5].x = 74; enemies[5].z = 6;
 }
-if (SHOT === 'map') { G.px = 104; G.pz = 78; G.camYaw = 2.6; G.camDist = 22; G.mission = 2; G.shards = 6; G.level = 4; }
+if (SHOT === 'map') {
+  G.px = 104; G.pz = 78; G.camYaw = 2.6; G.camDist = 22; G.mission = 2; G.shards = 6; G.level = 4;
+  exploration.relics.slice(0, 5).forEach(r => r.got = true);
+  exploration.viewpoints.slice(0, 4).forEach(v => v.seen = true);
+}
 // debug hook for automated playtests (read-only state snapshot)
 window.__eclipse = () => ({ mode: G.mode, px: G.px, pz: G.pz, hp: G.hp, mission: G.mission,
   shards: G.shards, gold: G.gold, driving: G.driving, weather: G.weather, wetness: G.wetness,
   quality: G.quality, crouch: G.crouch, showMap: G.showMap, showJournal: G.showJournal,
   paused: G.paused, msg: G.msg, level: G.level, kills: G.kills,
+  relics: exploration.relics.filter(r => r.got).length,
+  viewpoints: exploration.viewpoints.filter(v => v.seen).length,
   npc0: [npcs[0].x, npcs[0].z], deer0: [wildlife.deer[0].x, wildlife.deer[0].z],
   carSpeeds: cars.map(c => Math.round(c.speed * 10) / 10),
   staticTris: staticBuf.count / 3, dynTris: dynBuf.count / 3, colliders: colliders.length });
@@ -691,7 +763,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyJ' || e.code === 'KeyI') G.showJournal = !G.showJournal;
   if (e.code === 'KeyP' || e.code === 'Escape') G.paused = !G.paused;
   if (e.code === 'KeyN') G.muted = !G.muted;
-  if (e.code === 'KeyG') { G.quality = (G.quality + 1) % 4; DPR = [0.7, 1, 1.25, 1.75][G.quality]; resize(); say('Quality: ' + ['Low','Medium','High','Ultra'][G.quality] + ' — resolution, particles, labels, shadows'); }
+  if (e.code === 'KeyG') { G.quality = (G.quality + 1) % 4; DPR = QUALITY[G.quality].dpr; resize(); say('Quality: ' + QUALITY[G.quality].name + ' — resolution, particles, labels, shadows, view distance'); }
   if (e.code === 'KeyV') { G.volume = G.volume >= 0.99 ? 0 : Math.min(1, Math.round((G.volume + 0.25) * 100) / 100); applyVolumes(); say('Master volume ' + Math.round(G.volume * 100) + '% (X music · Z effects)'); }
   if (e.code === 'KeyX') { G.volMusic = G.volMusic >= 0.99 ? 0 : Math.min(1, Math.round((G.volMusic + 0.25) * 100) / 100); applyVolumes(); say('Music volume ' + Math.round(G.volMusic * 100) + '%'); }
   if (e.code === 'KeyZ') { G.volSfx = G.volSfx >= 0.99 ? 0 : Math.min(1, Math.round((G.volSfx + 0.25) * 100) / 100); applyVolumes(); say('Effects volume ' + Math.round(G.volSfx * 100) + '%'); }
@@ -723,13 +795,18 @@ addEventListener('wheel', e => G.camDist = clamp(G.camDist + Math.sign(e.deltaY)
 function say(m) { G.msg = m; G.msgT = 5; document.getElementById('status').textContent = m; }
 function saveGame(silent = false) {
   if (SHOT) return;
-  try { localStorage.setItem('eclipse-save', JSON.stringify({ px: G.px, pz: G.pz, mission: G.mission, shards: G.shards, gold: G.gold, level: G.level, xp: G.xp, kills: G.kills, potions: G.potions })); if (!silent) say('Progress saved.'); } catch (e) { /* private mode */ }
+  try { localStorage.setItem('eclipse-save', JSON.stringify({ px: G.px, pz: G.pz, mission: G.mission, shards: G.shards, gold: G.gold, level: G.level, xp: G.xp, kills: G.kills, potions: G.potions, relics: exploration.relics.map(r => r.got), viewpoints: exploration.viewpoints.map(v => v.seen) })); if (!silent) say('Progress saved.'); } catch (e) { /* private mode */ }
 }
 function startGame(cont) {
   if (cont) {
     try {
       const s = JSON.parse(localStorage.getItem('eclipse-save') || 'null');
-      if (s) Object.assign(G, s);
+      if (s) {
+        const { relics, viewpoints, ...rest } = s;
+        Object.assign(G, rest);
+        if (Array.isArray(relics)) exploration.relics.forEach((r, i) => r.got = !!relics[i]);
+        if (Array.isArray(viewpoints)) exploration.viewpoints.forEach((v, i) => v.seen = !!viewpoints[i]);
+      }
     } catch (e) { /* fresh start */ }
   }
   G.mode = 'play'; initAudio();
@@ -998,6 +1075,15 @@ function update(dt) {
     s.got = true; G.shards++; G.gold += 25; say('Eclipse shard collected (' + G.shards + '/12)  +25 gold');
     beep(880, 0.3, 'sine'); beep(1320, 0.4, 'sine', 0.08); gainXp(18);
   }
+  for (const ev of updateExploration(exploration, G.px, G.pz)) {
+    G.gold += ev.gold;
+    say((ev.type === 'relic' ? 'Frontier relic ' : 'Viewpoint ') + ev.count + '/' + ev.total +
+      ' — ' + ev.name + '. ' + ev.lore + '  +' + ev.gold + ' gold');
+    beep(ev.type === 'relic' ? 990 : 740, 0.35, 'triangle');
+    beep(1320, 0.45, 'sine', 0.08);
+    gainXp(ev.xp);
+    saveGame(true);
+  }
   if (G.mission < MISSIONS.length) {
     const [, mx, mz, done] = MISSIONS[G.mission];
     if (dist2(G.px, G.pz, mx, mz) < 90) {
@@ -1021,7 +1107,7 @@ function environment() {
     sunCol: [lerp(0.25, 1.05, day) * rain, lerp(0.3, 0.98, day) * rain, lerp(0.5, 0.9, day)],
     skyCol: [lerp(0.05, 0.3, day), lerp(0.08, 0.58, day), lerp(0.18, 0.88, day)],
     fogCol: [lerp(0.06, 0.45, day) + dusk * 0.34, lerp(0.09, 0.68, day) + dusk * 0.08, lerp(0.2, 0.95, day)],
-    fogD: [0.00125, 0.0022, 0.0034, 0.0046, 0.0075, 0.0016][G.weather] * [1.5, 1.2, 1, 0.75][G.quality],
+    fogD: [0.00125, 0.0022, 0.0034, 0.0046, 0.0075, 0.0016][G.weather] * QUALITY[G.quality].fog,
     day, dusk, nightF: clamp(1 - day * 1.5, 0, 1),
   };
 }
@@ -1051,6 +1137,7 @@ function render() {
   drawPuddles(D, groundH, G.wetness);
   drawTraffic(D, G.t);
   drawWildlife(D, wildlife, groundH, G.t);
+  drawSliceDynamic(D, groundH, G.t, exploration, env.nightF);
   D.mat = MAT.EMISSIVE;
   for (const s of SHARDS) if (!s.got) {
     const y = groundH(s.x, s.z) + 2.4 + Math.sin(G.t * 2.4 + s.x) * 0.5;
@@ -1064,7 +1151,7 @@ function render() {
     D.cyl(mx, groundH(mx, mz), mz, 1.5, 34, [1, 0.78, 0.25], 10);
     D.cone(mx, groundH(mx, mz) + 15 + Math.sin(G.t * 3) * 1.2, mz, 2.2, -4, [1, 0.62, 0.16], 8);
   }
-  for (const n of npcs) person(D, n.x, groundH(n.x, n.z), n.z, n.yaw, n.skin, n.shirt, [0.24, 0.26, 0.34], n.phase, false);
+  for (const n of npcs) person(D, n.x, groundH(n.x, n.z), n.z, n.yaw, n.skin, n.shirt, [0.24, 0.26, 0.34], n.phase, false, 1, n.style);
   for (const c of cars) car(D, c.x, groundH(c.x, c.z) + 0.12, c.z, c.yaw, c.col, c.kind);
   if (G.driving >= 0 && cars[G.driving].kind === 3) {
     const c = cars[G.driving];
@@ -1074,7 +1161,7 @@ function render() {
   if (G.driving < 0)
     person(D, G.px, groundH(G.px, G.pz) + G.jumpY, G.pz, G.pyaw,
       [0.92, 0.7, 0.54], [0.04, 0.68, 0.62], [0.16, 0.2, 0.42], G.phase,
-      !!(keys.ShiftLeft || keys.ShiftRight), G.crouch ? 0.7 : 1);
+      !!(keys.ShiftLeft || keys.ShiftRight), G.crouch ? 0.7 : 1, 99);
   // blade swing arc, visible for a beat after pressing F
   if (G.swingT > 0 && G.driving < 0) {
     const gy = groundH(G.px, G.pz);
@@ -1144,13 +1231,13 @@ function render() {
     void name;
   });
   D.mat = MAT.GENERIC;
-  for (let i = 0; i < [8, 14, 22, 30][G.quality]; i++) { // drifting clouds
+  for (let i = 0; i < QUALITY[G.quality].clouds; i++) { // drifting clouds
     const cx = ((i * 83.7 + G.t * 1.6) % 520) - 260, cz = ((i * 61.3) % 440) - 220;
     D.box(cx, 74 + (i % 5) * 5, cz, 26 + (i % 4) * 8, 2.6, 11, [0.96, 0.97, 1]);
     D.box(cx + 9, 76 + (i % 5) * 5, cz + 3, 16, 2.2, 9, [0.9, 0.93, 0.98]);
   }
   if (G.weather === 2 || G.weather === 3) {
-    const drops = Math.round([40, 80, 130, 190][G.quality] * (G.weather === 3 ? 1.6 : 1));
+    const drops = Math.round(QUALITY[G.quality].rain * (G.weather === 3 ? 1.6 : 1));
     for (let i = 0; i < drops; i++) {
       const x = focus.x + ((i * 37.7 + G.t * (18 + G.wind * 22)) % 70) - 35;
       const z = focus.z + ((i * 53.3) % 70) - 35;
@@ -1171,10 +1258,14 @@ function render() {
   }
   uploadDyn(D);
   drawBuf(dynBuf, mvp, cam, env, 0.06);
-  if (G.quality >= 1) {   // soft blob shadows offset away from the sun
+  if (QUALITY[G.quality].shadows) {   // soft blob shadows offset away from the sun
     const SB = new Builder();
     const ox = -env.sunDir[0] * 1.6, oz = -env.sunDir[2] * 1.6;
-    const blob = (x, z, r) => SB.cyl(x + ox, groundH(x, z) + 0.14, z + oz, r, 0.06, [0.05, 0.08, 0.06], 12);
+    const blob = (x, z, r) => {
+      SB.cyl(x + ox, groundH(x, z) + 0.14, z + oz, r, 0.06, [0.05, 0.08, 0.06], 12);
+      SB.cyl(x + ox * 2.1, groundH(x, z) + 0.13, z + oz * 2.1, r * 0.72, 0.06,
+        [0.05, 0.08, 0.06], 12);   // elongated penumbra away from the sun
+    };
     if (G.driving < 0) blob(G.px, G.pz, 1.15);
     for (const n of npcs) blob(n.x, n.z, 1.05);
     for (const c of cars) blob(c.x, c.z, c.kind === 3 ? 1.7 : 3.1);
@@ -1232,6 +1323,20 @@ function drawMap(mx, my, ms, full) {
     ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(px, py, full ? 5 : 3, 0, 7); ctx.fill();
     if (full) text(name, px + 8, py + 4, 13, '#fff');
   }
+  if (full) {
+    for (const [name, x, z, col] of REGIONS) {
+      const [px, py] = worldToMap(x, z, mx, my, ms);
+      text(name.toUpperCase(), px, py + 26, 11, col, 'center', 900);
+    }
+    for (const r of exploration.relics) {
+      const [px, py] = worldToMap(r.x, r.z, mx, my, ms);
+      text(r.got ? '✓' : '✦', px + 15, py - 9, 13, r.got ? '#9fe8b1' : '#5eead4', 'center', 900);
+    }
+    for (const v of exploration.viewpoints) {
+      const [px, py] = worldToMap(v.x, v.z, mx, my, ms);
+      text(v.seen ? '✓' : '◎', px - 15, py - 9, 13, v.seen ? '#9fe8b1' : '#7dd3fc', 'center', 900);
+    }
+  }
   if (G.mission < MISSIONS.length) {
     const [px, py] = worldToMap(MISSIONS[G.mission][1], MISSIONS[G.mission][2], mx, my, ms);
     ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 3;
@@ -1249,7 +1354,7 @@ function drawMap(mx, my, ms, full) {
 }
 function drawHUD(env) {
   ctx.clearRect(0, 0, W, H);
-  if (G.quality >= 2 && G.mode === 'play') {   // cinematic vignette grade
+  if (QUALITY[G.quality].vignette && G.mode === 'play') {   // cinematic vignette grade
     const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, H * 0.95);
     vg.addColorStop(0, 'rgba(0,0,0,0)');
     vg.addColorStop(1, 'rgba(6,10,22,' + (0.16 + env.nightF * 0.14) + ')');
@@ -1266,7 +1371,7 @@ function drawHUD(env) {
     text('ENTER — New Game', W / 2, H * 0.58 + 48, 24, '#fff', 'center', 800);
     text('C — Continue saved journey', W / 2, H * 0.58 + 88, 19, '#dceeff', 'center');
     text('WASD move · E talk/drive · F blade · B shard-bolt · Q potion · T race · M map', W / 2, H * 0.58 + 124, 15, '#bcd6ea', 'center');
-    text('8 missions · 12 shards · 10 landmarks · hounds, sentinels & the Eclipse Warden', W / 2, H * 0.58 + 146, 14, '#ffd166', 'center', 800);
+    text('8 missions · 12 shards · 10 relics · 8 viewpoints · 10 regions · the Eclipse Warden', W / 2, H * 0.58 + 146, 14, '#ffd166', 'center', 800);
     return;
   }
   if (G.hurtT > 0) {
@@ -1308,10 +1413,20 @@ function drawHUD(env) {
         label: '⚑ ' + gname + ' ' + Math.round(Math.hypot(gx - G.px, gz - G.pz)) + ' m',
         maxDist: 420, accent: 'rgba(255,209,102,0.95)' });
     }
-    drawLabels(ctx, lastMVP, W, H, { x: G.px, z: G.pz }, items, [8, 12, 15, 18][G.quality]);
+    for (const r of exploration.relics) {
+      if (r.got) continue;
+      items.push({ x: r.x, y: groundH(r.x, r.z) + 5.4, z: r.z,
+        label: '✦ Relic · ' + r.name, maxDist: 85, accent: 'rgba(94,234,212,0.95)' });
+    }
+    for (const v of exploration.viewpoints) {
+      if (v.seen) continue;
+      items.push({ x: v.x, y: groundH(v.x, v.z) + 8.6, z: v.z,
+        label: '◎ Viewpoint · ' + v.name, maxDist: 110, accent: 'rgba(125,211,252,0.95)' });
+    }
+    drawLabels(ctx, lastMVP, W, H, { x: G.px, z: G.pz }, items, QUALITY[G.quality].labels);
   }
   // top-left vitals
-  panel(16, 16, 272, 128);
+  panel(16, 16, 272, 150);
   text('ECLIPSE · Frontier', 30, 42, 17, '#ffd166', 'left', 900);
   text('Lv ' + G.level, 258, 42, 17, '#7ee7c4', 'right', 900);
   bar(30, 52, 214, G.hp / 100, '#e63946', 'HEALTH ' + Math.round(G.hp));
@@ -1319,6 +1434,8 @@ function drawHUD(env) {
   bar(30, 88, 214, G.xp / xpForLevel(G.level), '#b388ff', 'XP ' + G.xp + '/' + xpForLevel(G.level));
   text('◆ ' + G.shards + '/12 shards   ◎ ' + G.gold + ' gold', 30, 120, 14, '#ffe9b8');
   text('⚔ ' + G.kills + ' victories   ' + G.potions + ' potions (Q)', 30, 138, 13, '#cfe6f5');
+  text('✦ ' + exploration.relics.filter(r => r.got).length + '/10 relics   ◎ ' +
+    exploration.viewpoints.filter(v => v.seen).length + '/8 viewpoints', 30, 156, 13, '#5eead4');
   // compass
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const heading = ((Math.atan2(Math.sin(G.pyaw), Math.cos(G.pyaw)) * 180 / Math.PI) + 360) % 360;
@@ -1332,7 +1449,7 @@ function drawHUD(env) {
   if (G.mission < MISSIONS.length) {
     const [title, mx, mz] = MISSIONS[G.mission];
     const d = Math.round(Math.hypot(mx - G.px, mz - G.pz));
-    text('MISSION ' + (G.mission + 1) + '/' + MISSIONS.length + '   ·   10 landmarks · 10 people · 5 vehicles',
+    text('MISSION ' + (G.mission + 1) + '/' + MISSIONS.length + '   ·   10 regions · 10 relics · 8 viewpoints',
       30, H - 102, 13, '#ffd166', 'left', 900);
     text(title, 30, H - 76, 17, '#fff', 'left', 800);
     text('◆ ' + d + ' m — golden beacon   ⚔ F blade ' + bladePower(G.level) + ' dmg   T checkpoint run',
@@ -1395,7 +1512,9 @@ function drawHUD(env) {
       text(st + '  ' + title, W / 2 - 262, 178 + i * 38, 17,
         i < G.mission ? '#9fe8b1' : i === G.mission ? '#fff' : '#9fb8cc');
     });
-    text('INVENTORY — ◆ ' + G.shards + ' shards · ◎ ' + G.gold + ' gold · ' + G.potions + ' potions · Mara\'s map',
+    text('INVENTORY — ◆ ' + G.shards + ' shards · ✦ ' +
+      exploration.relics.filter(r => r.got).length + '/10 relics · ◎ ' +
+      exploration.viewpoints.filter(v => v.seen).length + '/8 viewpoints · ' + G.gold + ' gold',
       W / 2, 448, 16, '#ffe9b8', 'center', 800);
     text('⚔ Victories ' + G.kills + ' · Level ' + G.level + ' · Race best ' + (race.best ? formatClock(race.best) : 'not run yet') + ' (T to start)', W / 2, 476, 15, '#7ee7c4', 'center', 800);
     text('J / I to close', W / 2, 502, 14, '#bcd6ea', 'center');
@@ -1405,7 +1524,7 @@ function drawHUD(env) {
     panel(W / 2 - 270, H / 2 - 170, 540, 340, 'rgba(10,20,34,0.94)');
     text('PAUSED', W / 2, H / 2 - 112, 36, '#ffd166', 'center', 900);
     const rows = [
-      'P / Esc — resume', 'G — graphics quality: ' + ['Low','Medium','High','Ultra'][G.quality],
+      'P / Esc — resume', 'G — graphics quality: ' + QUALITY[G.quality].name + ' (resolution · particles · labels · shadows · view distance)',
       'N — sound: ' + (G.muted ? 'muted' : 'on') + ' · V master ' + Math.round(G.volume * 100) + '%',
       'X — music ' + Math.round(G.volMusic * 100) + '% · Z — effects ' + Math.round(G.volSfx * 100) + '%',
       'S — save progress · M — world map · J — journal + inventory',

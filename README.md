@@ -12,7 +12,15 @@ the Eclipse Lighthouse, Mirror Lake, the Sky Bridge, the Old Observatory and
 the container cranes of Ironport, its factory halls, storage tanks and pipe
 runs, a mountain tunnel on the observatory road, traffic lights and
 crosswalks on the avenues, a frontier fuel station and a three-level
-parking deck. Deer graze and flee in the west woods, birds circle the
+parking deck. The grand avenue is the vertical slice: a gateway arch
+carrying the eclipse disc, a cafe terrace, a bus stop, bollards,
+hydrants, newspaper boxes and parking meters — and the same density
+carries region by region through Lantern Suburb row houses, Saffron
+Farm crop rows with barn, silo and turning windmill, a beach pier with
+sailboats, a forest shrine stone circle, mountain cairns with prayer
+flags and a Mirror Lake dock, so no region reads empty. Eight viewpoint
+decks with telescopes and ten frontier relics reward exploration beyond
+the twelve eclipse shards. Deer graze and flee in the west woods, birds circle the
 lighthouse, and Verdant Falls pours into its plunge pool. Talk to ten
 living NPCs who keep daily schedules and know the frontier, collect twelve
 eclipse shards, drive five vehicles (sedan, SUV, truck, sport coupe and
@@ -44,9 +52,13 @@ heavy rain, fog and wind — wetting the asphalt until it mirrors the
 lights, growing puddles, and swaying foliage and banners. Procedural
 material shading gives asphalt, concrete, wood, stone, metal, glass,
 grass, sand, water, cloth, car paint and roof tile their own roughness,
-specular response and surface detail, with soft blob shadows and a
-cinematic vignette on higher quality presets (Low–Ultra change
-resolution, particles, nameplates and shadows for real). NPCs keep daily
+specular response and surface detail, hemisphere ambient and fresnel
+rim light, elongated soft blob shadows and a cinematic vignette on
+higher quality presets (Low–Ultra change resolution, rain and cloud
+particles, nameplate budget, shadows and view distance for real).
+Characters wear hats, caps and scarves, the explorer carries a backpack
+and blade sheath, and vehicles carry bumpers, grilles, mirrors, door
+seams and exhausts. NPCs keep daily
 schedules, step aside for you, and each has something to say; traffic
 lights cycle, deer flee, and a synthesized score, wind/rain ambience and
 engine note follow you on separate volume buses — all from original
@@ -60,7 +72,9 @@ source modules plus the vendored make.fun hand-in library.
   checkpoint race and level ladder; `src/labels.js` world nameplates;
   `src/props.js` Solace City market, banners, planter trees and signs;
   `src/districts.js` industrial halls, tunnel, traffic lights, fuel
-  station, parking deck, waterfall, wildlife and material ids)
+  station, parking deck, waterfall, wildlife and material ids;
+  `src/slice.js` vertical-slice density, region identity, viewpoints,
+  frontier relics and Low–Ultra quality profiles)
 - `screenshots/` — four real renders of the game
 - `main.ts` — hands the game in: copies `game/` + `screenshots/` to the
   output directory and writes `dossier.json` via `vendor/makefun-game.ts`

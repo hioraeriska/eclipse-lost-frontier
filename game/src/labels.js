@@ -10,7 +10,7 @@ export function project(mvp, x, y, z, width, height) {
   if (cw <= 0.1) return null; // behind the camera
   const sx = (cx / cw * 0.5 + 0.5) * width;
   const sy = (0.5 - cy / cw * 0.5) * height;
-  if (sx < 78 || sx > width - 78 || sy < 112 || sy > height - 30) return null;
+  if (sx < 110 || sx > width - 275 || sy < 112 || sy > height - 30) return null;
   return { x: sx, y: sy, depth: cw };
 }
 
